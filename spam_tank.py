@@ -75,7 +75,7 @@ class App(tk.Tk):
         m_tools.add_command(label="デモで試す", command=self.run_demo)
         m_tools.add_separator()
         m_tools.add_command(label="バージョン情報", command=lambda: messagebox.showinfo(
-            "迷惑メールタンク", "迷惑メールタンク v0.8\nソース公開: https://github.com/kobefs/spam-tank"))
+            "迷惑メールタンク", "迷惑メールタンク v0.9\nソース公開: https://github.com/kobefs/spam-tank"))
         menubar.add_cascade(label="ツール", menu=m_tools)
         self.config(menu=menubar)
 
@@ -145,6 +145,8 @@ class App(tk.Tk):
                               ("subject", 220, "件名"), ("reasons", 330, "タンクに入った理由")]:
             self.tree.heading(col, text=label); self.tree.column(col, width=w)
         self.tree.pack(fill="both", expand=True)
+        self.empty_label = ttk.Label(r2, text="タンクは空です。①で受信すると、怪しいメールがここに入ります。",
+                                     foreground="#2e7d32")
         self.tree.bind("<<TreeviewSelect>>", self.show_detail)
         bottom = ttk.Frame(paned); paned.add(bottom, weight=2)
         self.detail_head = tk.StringVar(value="メールを選ぶと、ここに中身を表示します。")
