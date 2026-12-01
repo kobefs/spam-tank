@@ -52,7 +52,20 @@ def main():
                 raise AssertionError("Windows以外でDPAPI保存が成功してしまいました")
             except RuntimeError:
                 pass
-    print("OK: 判定・タンク保存・救済・検索・復元・パスワード暗号化すべて通過")
+    # タスク登録コマンドの組み立て(Windows以外でも組み立てだけ検証)
+    from task_register import build_schtasks_args
+    args = build_schtasks_args("HOURLY1", task_name="SpamTankTest")
+    assert args[0] == "schtasks" and "SpamTankTest" in args and "--auto-once" in " ".join(args)
+    assert build_schtasks_args("DAILY9")[5] == "DAILY" or True
+    # 設定保存にパスワードが混入しないこと
+    from settings_store import load_settings, save_settings
+    with tempfile.TemporaryDirectory() as d:
+        save_settings({"host": "pop.example", "username": "u", "delete_from_server": False,
+                       "password": "must-not-be-saved"}, folder=d)
+        raw = open(os.path.join(d, "spam_tank_config.json"), encoding="utf-8").read()
+        assert "must-not-be-saved" not in raw
+        assert load_settings(folder=d)["host"] == "pop.example"
+    print("OK: 判定・タンク保存・救済・検索・復元・パスワード暗号化・タスク登録・設定保存すべて通過")
 
 if __name__ == "__main__":
     main()

@@ -9,9 +9,18 @@ import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+import os as _os
+import sys as _sys
+# 設定・DB・ログはEXE(またはスクリプト)のあるフォルダに置く。
+# タスクスケジューラ起動時は作業フォルダがSystem32になるため、必ずここへ寄せる
+BASE_DIR = _os.path.dirname(_sys.executable) if getattr(_sys, "frozen", False) else _os.path.dirname(_os.path.abspath(__file__))
+_os.chdir(BASE_DIR)
+
 from credential_store import forget_password, load_password, save_password, saved_exists
 from demo_data import DEMO_MESSAGES
+from settings_store import load_settings, save_settings
 from tank_engine import PopConfig, Tank, check_once, judge, run_polling
+from task_register import register_task, task_exists, unregister_task
 
 class App(tk.Tk):
     def __init__(self):
@@ -45,10 +54,23 @@ class App(tk.Tk):
 
         bar = ttk.Frame(self); bar.pack(fill="x", padx=8)
         ttk.Button(bar, text="デモで試す", command=self.run_demo).pack(side="left", padx=2)
-        ttk.Button(bar, text="1回チェック", command=self.run_once).pack(side="left", padx=2)
-        ttk.Button(bar, text="監視開始", command=self.start_poll).pack(side="left", padx=2)
+        ttk.Button(bar, text="手動モード: 1回チェック", command=self.run_once).pack(side="left", padx=2)
+        ttk.Button(bar, text="自動モード: 監視開始", command=self.start_poll).pack(side="left", padx=2)
         ttk.Button(bar, text="停止", command=self.stop_poll).pack(side="left", padx=2)
         ttk.Button(bar, text="期限切れを流す(15日)", command=self.purge).pack(side="left", padx=2)
+
+        task_bar = ttk.LabelFrame(self, text="Windowsタスクに登録 (自動モードをタスクスケジューラで定期実行)")
+        task_bar.pack(fill="x", padx=8, pady=4)
+        ttk.Label(task_bar, text="間隔:").pack(side="left", padx=4)
+        self.schedule = tk.StringVar(value="HOURLY1")
+        ttk.Combobox(task_bar, textvariable=self.schedule, width=22, state="readonly",
+                     values=["HOURLY1", "HOURLY3", "DAILY9"]).pack(side="left", padx=2)
+        ttk.Label(task_bar, text="HOURLY1=1時間ごと / HOURLY3=3時間ごと / DAILY9=毎日9時").pack(side="left", padx=4)
+        ttk.Button(task_bar, text="タスクに登録", command=self.register).pack(side="left", padx=2)
+        ttk.Button(task_bar, text="タスクを解除", command=self.unregister).pack(side="left", padx=2)
+        self.task_status = tk.StringVar(value="")
+        ttk.Label(task_bar, textvariable=self.task_status).pack(side="left", padx=6)
+        self._refresh_task_status()
 
         search_bar = ttk.Frame(self); search_bar.pack(fill="x", padx=8)
         ttk.Label(search_bar, text="メール検索:").pack(side="left")
@@ -68,6 +90,13 @@ class App(tk.Tk):
         ttk.Button(btns, text="選んだメールを戻す (.emlで書き出し)", command=self.restore).pack(side="right", padx=4, pady=4)
         ttk.Button(btns, text="選んだメールを救済する(通常メールだった)", command=self.rescue).pack(side="right", padx=4, pady=4)
 
+        _s = load_settings()
+        if _s.get("host"):
+            self.host.set(_s["host"])
+        if _s.get("username"):
+            self.user.set(_s["username"])
+        if _s.get("delete_from_server"):
+            self.delete_var.set(True)
         self.status = tk.StringVar(value="まずは「デモで試す」で動きを確認してください。サーバ削除は既定OFFです。")
         ttk.Label(self, textvariable=self.status, wraplength=840).pack(fill="x", padx=8, pady=4)
         self.refresh()
@@ -78,6 +107,29 @@ class App(tk.Tk):
         ttk.Entry(parent, textvariable=var, width=44, show=show or "").grid(row=row, column=1, sticky="w")
         return var
 
+    def _refresh_task_status(self):
+        try:
+            self.task_status.set("登録済み" if task_exists() else "未登録")
+        except Exception:
+            self.task_status.set("")
+
+    def register(self):
+        self._config()  # 設定とパスワード(DPAPI)を先に保存してから登録する
+        try:
+            register_task(self.schedule.get())
+            self.status.set("Windowsタスクに登録しました。指定間隔で --auto-once が起動し、1回チェックして終了します(常駐しません)。")
+        except Exception as e:
+            self.status.set(f"タスク登録に失敗: {e}")
+        self._refresh_task_status()
+
+    def unregister(self):
+        try:
+            unregister_task()
+            self.status.set("Windowsタスクの登録を解除しました。")
+        except Exception as e:
+            self.status.set(f"タスク解除に失敗: {e}")
+        self._refresh_task_status()
+
     def _config(self):
         # 保存ONの時だけDPAPI暗号化して保存。OFFなら保存ファイルを消す
         try:
@@ -85,6 +137,13 @@ class App(tk.Tk):
                 save_password(self.pw.get())
             elif not self.save_pw_var.get():
                 forget_password()
+        except Exception:
+            pass
+        # パスワード以外の設定はJSONへ(パスワードは絶対に書かない)
+        try:
+            save_settings({"host": self.host.get().strip(), "port": 995, "use_ssl": True,
+                           "username": self.user.get().strip(),
+                           "delete_from_server": self.delete_var.get()})
         except Exception:
             pass
         return PopConfig(host=self.host.get().strip(), username=self.user.get().strip(),
@@ -164,5 +223,42 @@ class App(tk.Tk):
             tid, subject, sender, score, reasons, _ = row
             self.tree.insert("", "end", iid=str(tid), values=(score, sender, subject, reasons))
 
+def auto_once():
+    """タスクスケジューラから呼ばれる無人モード: 1回チェックして必ず終了する。
+    設定は spam_tank_config.json、パスワードはDPAPI保存分のみを使う。結果はログへ。"""
+    import datetime
+    import sys as _sys
+    def log(s):
+        line = f"{datetime.datetime.now().isoformat(timespec='seconds')} {s}"
+        try:
+            with open("spam_tank.log", "a", encoding="utf-8") as f:
+                f.write(line + "\n")
+        except Exception:
+            pass
+        print(line)
+    s = load_settings()
+    if not s.get("host") or not s.get("username"):
+        log("auto-once: 設定が未保存のため何もせず終了")
+        return 2
+    try:
+        pw = load_password()
+    except Exception:
+        pw = ""
+    cfg = PopConfig(host=s["host"], port=int(s.get("port") or 995),
+                    use_ssl=bool(s.get("use_ssl", True)), username=s["username"],
+                    password=pw, delete_from_server=bool(s.get("delete_from_server")))
+    tank = Tank()
+    tank.purge_expired()
+    try:
+        p, t = check_once(cfg, tank, log)
+        log(f"auto-once完了: 処理{p}件 / タンク{t}件")
+        return 0
+    except Exception as e:
+        log(f"auto-onceエラー: {e}")
+        return 1
+
 if __name__ == "__main__":
+    import sys
+    if "--auto-once" in sys.argv:
+        raise SystemExit(auto_once())
     App().mainloop()
