@@ -161,7 +161,14 @@ class App(tk.Tk):
         self.f_host = self._field(form, "メールサーバ", 1, "")
         self.f_port = self._field(form, "ポート", 2, "995")
         self.f_user = self._field(form, "ユーザー", 3, "")
-        self.f_pw = self._field(form, "パスワード", 4, "", show="*")
+        # パスワード: 既定はマスク。目のマークで表示/非表示を切り替える
+        ttk.Label(form, text="パスワード").grid(row=4, column=0, sticky="e", padx=4, pady=2)
+        self.f_pw = tk.StringVar()
+        self.pw_entry = ttk.Entry(form, textvariable=self.f_pw, width=40, show="*")
+        self.pw_entry.grid(row=4, column=1, sticky="w")
+        self.pw_shown = tk.BooleanVar(value=False)
+        ttk.Checkbutton(form, text="👁 見せる", variable=self.pw_shown,
+                        command=self._toggle_pw).grid(row=4, column=2, sticky="w", padx=4)
         self.f_ssl = tk.BooleanVar(value=True)
         ttk.Checkbutton(form, text="SSLを使う", variable=self.f_ssl).grid(row=5, column=1, sticky="w", pady=2)
         self.f_del = tk.BooleanVar(value=False)
@@ -206,6 +213,9 @@ class App(tk.Tk):
         ttk.Button(lb, text="ログファイルを開く", command=self.open_log_file).pack(side="left", padx=4)
         ttk.Button(lb, text="表示をクリア", command=self.clear_log_view).pack(side="left", padx=4)
         self._load_log_tail()
+
+    def _toggle_pw(self):
+        self.pw_entry.configure(show="" if self.pw_shown.get() else "*")
 
     def _field(self, parent, label, row, initial, show=None):
         ttk.Label(parent, text=label).grid(row=row, column=0, sticky="e", padx=4, pady=2)
@@ -306,6 +316,7 @@ class App(tk.Tk):
         cf = credential_file(a["id"])
         self.f_savepw.set(saved_exists(file_name=cf))
         self.f_pw.set(load_password(file_name=cf) if saved_exists(file_name=cf) else "")
+        self.pw_shown.set(False); self._toggle_pw()  # アカウントを切り替えたら必ずマスクに戻す
 
     def _form_account(self):
         try:
