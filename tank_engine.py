@@ -195,6 +195,43 @@ class Tank:
             row = con.execute("SELECT raw FROM tank WHERE id=?", (tank_id,)).fetchone()
             return row[0] if row else None
 
+    def detail(self, tank_id):
+        """プレビュー用: 1件分の表示情報(件名・差出人・日時・理由・本文テキスト)を返す。"""
+        raw = self.get_raw(tank_id)
+        if raw is None:
+            return None
+        with closing(sqlite3.connect(self.db_path)) as con, con:
+            row = con.execute(
+                "SELECT subject,sender,score,reasons,created_at FROM tank WHERE id=?",
+                (tank_id,)).fetchone()
+        msg = BytesParser(policy=policy.default).parsebytes(raw)
+        body = ""
+        try:
+            part = msg.get_body(preferencelist=("plain", "html")) if msg.is_multipart() or True else None
+            if part is not None:
+                body = part.get_content()
+                if not isinstance(body, str):
+                    body = str(body)
+        except Exception:
+            body = ""
+        if not body:
+            body = raw.decode("utf-8", errors="ignore")
+        import datetime as _dt
+        return {"subject": row[0], "sender": row[1], "score": row[2], "reasons": row[3],
+                "date": str(msg.get("Date", "")),
+                "created": _dt.datetime.fromtimestamp(row[4]).strftime("%Y-%m-%d %H:%M"),
+                "body": body}
+
+    def discard(self, tank_id):
+        """迷惑メールとして確定し、タンクから完全に削除する。"""
+        with closing(sqlite3.connect(self.db_path)) as con, con:
+            cur = con.execute("DELETE FROM tank WHERE id=? AND status='in_tank'", (tank_id,))
+            return cur.rowcount
+
+    def count(self):
+        with closing(sqlite3.connect(self.db_path)) as con, con:
+            return con.execute("SELECT COUNT(*) FROM tank WHERE status='in_tank'").fetchone()[0]
+
     def restore_to_eml(self, tank_id, out_dir="restored"):
         """戻せる方式: POPはサーバへ再アップロードできないため、
         タンクに保持した原文を .eml で書き出してメールソフトへ取り込める形で戻す。

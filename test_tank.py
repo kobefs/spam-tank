@@ -65,7 +65,20 @@ def main():
         raw = open(os.path.join(d, "spam_tank_config.json"), encoding="utf-8").read()
         assert "must-not-be-saved" not in raw
         assert load_settings(folder=d)["host"] == "pop.example"
-    print("OK: 判定・タンク保存・救済・検索・復元・パスワード暗号化・タスク登録・設定保存すべて通過")
+    # 詳細プレビューと完全削除(捨てる)
+    with tempfile.TemporaryDirectory() as d:
+        tk2 = Tank(db_path=os.path.join(d, "t2.db"))
+        tid = None
+        for i, raw in enumerate(DEMO_MESSAGES):
+            v = judge(raw)
+            if v.to_tank:
+                tid = tk2.add(f"x-{i}", raw, v)
+                break
+        det = tk2.detail(tid)
+        assert det and det["subject"] and det["body"], "詳細プレビューが取れません"
+        assert tk2.count() == 1
+        assert tk2.discard(tid) == 1 and tk2.count() == 0, "完全削除が効いていません"
+    print("OK: 判定・タンク保存・救済・検索・復元・詳細・完全削除・パスワード暗号化・タスク登録・設定保存すべて通過")
 
 if __name__ == "__main__":
     main()
