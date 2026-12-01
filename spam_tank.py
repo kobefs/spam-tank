@@ -75,7 +75,7 @@ class App(tk.Tk):
         m_tools.add_command(label="デモで試す", command=self.run_demo)
         m_tools.add_separator()
         m_tools.add_command(label="バージョン情報", command=lambda: messagebox.showinfo(
-            "迷惑メールタンク", "迷惑メールタンク v0.6\nソース公開: https://github.com/kobefs/spam-tank"))
+            "迷惑メールタンク", "迷惑メールタンク v0.7\nソース公開: https://github.com/kobefs/spam-tank"))
         menubar.add_cascade(label="ツール", menu=m_tools)
         self.config(menu=menubar)
 
@@ -618,6 +618,10 @@ class App(tk.Tk):
             date_str = _dt.datetime.fromtimestamp(created).strftime("%Y/%m/%d %H:%M") if created else ""
             self.tree.insert("", "end", iid=str(tid), values=(date_str, score, sender, subject, reasons))
         self.tank_count.set(f"タンクの中: {self.tank.count()}件")
+        if rows:
+            self.empty_label.pack_forget()
+        else:
+            self.empty_label.pack(pady=6)
         if hasattr(self, "detail_head"):
             self.detail_head.set("メールを選ぶと、ここに中身を表示します。")
             self.detail.delete("1.0", "end")
