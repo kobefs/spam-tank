@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+spam_tank.db
+restored/
+STOP_TANK
+*.eml
