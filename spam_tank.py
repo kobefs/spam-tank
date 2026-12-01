@@ -75,7 +75,7 @@ class App(tk.Tk):
         m_tools.add_command(label="デモで試す", command=self.run_demo)
         m_tools.add_separator()
         m_tools.add_command(label="バージョン情報", command=lambda: messagebox.showinfo(
-            "迷惑メールタンク", "迷惑メールタンク v0.5\nソース公開: https://github.com/kobefs/spam-tank"))
+            "迷惑メールタンク", "迷惑メールタンク v0.6\nソース公開: https://github.com/kobefs/spam-tank"))
         menubar.add_cascade(label="ツール", menu=m_tools)
         self.config(menu=menubar)
 
@@ -356,7 +356,7 @@ class App(tk.Tk):
         if hasattr(self, "setup_frame"):
             if self.accounts:
                 self.setup_frame.pack_forget()
-                self.r1_frame.pack(fill="x", padx=10, pady=4, after=self.setup_frame)
+                self.r1_frame.pack(fill="x", padx=10, pady=4)
             else:
                 self.setup_frame.pack(fill="x", padx=10, pady=4)
                 self.r1_frame.pack_forget()
