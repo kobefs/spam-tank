@@ -75,7 +75,7 @@ class App(tk.Tk):
         m_tools.add_command(label="デモで試す", command=self.run_demo)
         m_tools.add_separator()
         m_tools.add_command(label="バージョン情報", command=lambda: messagebox.showinfo(
-            "迷惑メールタンク", "迷惑メールタンク v0.7\nソース公開: https://github.com/kobefs/spam-tank"))
+            "迷惑メールタンク", "迷惑メールタンク v0.8\nソース公開: https://github.com/kobefs/spam-tank"))
         menubar.add_cascade(label="ツール", menu=m_tools)
         self.config(menu=menubar)
 
@@ -106,20 +106,8 @@ class App(tk.Tk):
         sf = ttk.LabelFrame(f, text="はじめの設定（この4つだけで受信できます）")
         self.setup_frame = sf
         sf.pack(fill="x", padx=10, pady=4)
-        self.s_host = self._setup_field(sf, "メールサーバ", 0, "")
-        self.s_addr = self._setup_field(sf, "メールアドレス", 1, "")
-        ttk.Label(sf, text="パスワード").grid(row=2, column=0, sticky="e", padx=4, pady=2)
-        self.s_pw = tk.StringVar()
-        self.s_pw_entry = ttk.Entry(sf, textvariable=self.s_pw, width=36, show="*")
-        self.s_pw_entry.grid(row=2, column=1, sticky="w")
-        self.s_pw_shown = tk.BooleanVar(value=False)
-        ttk.Checkbutton(sf, text="👁 見せる", variable=self.s_pw_shown,
-                        command=lambda: self.s_pw_entry.configure(
-                            show="" if self.s_pw_shown.get() else "*")).grid(row=2, column=2, sticky="w", padx=4)
-        ttk.Label(sf, text="POP3Sポート").grid(row=3, column=0, sticky="e", padx=4, pady=2)
-        self.s_port = tk.IntVar(value=995)
-        ttk.Entry(sf, textvariable=self.s_port, width=8).grid(row=3, column=1, sticky="w")
-        ttk.Label(sf, text="ふつうは995のままでOK").grid(row=3, column=2, sticky="w")
+        _f = self._account_fields(sf)
+        self.s_host, self.s_addr, self.s_pw, self.s_port = _f["host"], _f["addr"], _f["pw"], _f["port"]
         ttk.Button(sf, text="▶ 受信テストして登録する", command=self.setup_and_receive).grid(
             row=4, column=1, sticky="w", pady=6)
         ttk.Label(sf, text="まず実際に受信できるか試します。成功した時だけ登録されるので、間違えたまま登録されません").grid(
@@ -136,9 +124,10 @@ class App(tk.Tk):
         self.account_combo = ttk.Combobox(row, textvariable=self.account_choice, width=22, state="readonly")
         self.account_combo.pack(side="left", padx=4)
         ttk.Button(row, text="▶ 受信する", command=self.run_once).pack(side="left", padx=8)
+        ttk.Button(row, text="⚙ 設定を直す", command=self.open_fix_dialog).pack(side="left", padx=2)
         ttk.Button(row, text="自動受信をはじめる", command=self.start_poll).pack(side="left", padx=2)
         ttk.Button(row, text="とめる", command=self.stop_poll).pack(side="left", padx=2)
-        ttk.Label(row, text="アカウントの追加や細かい設定は「表示 → エキスパートモード」にあります").pack(side="left", padx=10)
+        ttk.Label(row, text="アカウントの追加は「表示 → エキスパートモード」にあります").pack(side="left", padx=10)
 
         r2 = ttk.LabelFrame(f, text="② タンクに入ったメールを確認する")
         r2.pack(fill="both", expand=True, padx=10, pady=4)
@@ -246,11 +235,89 @@ class App(tk.Tk):
     def _toggle_pw(self):
         self.pw_entry.configure(show="" if self.pw_shown.get() else "*")
 
+    def _account_fields(self, parent, host="", addr="", pw="", port=995):
+        """設定フォームは1種類だけ。初回設定も「設定を直す」もこれを使う。"""
+        v = {}
+        v["host"] = self._setup_field(parent, "メールサーバ", 0, host)
+        v["addr"] = self._setup_field(parent, "メールアドレス", 1, addr)
+        ttk.Label(parent, text="パスワード").grid(row=2, column=0, sticky="e", padx=4, pady=2)
+        v["pw"] = tk.StringVar(value=pw)
+        entry = ttk.Entry(parent, textvariable=v["pw"], width=36, show="*")
+        entry.grid(row=2, column=1, sticky="w")
+        shown = tk.BooleanVar(value=False)
+        ttk.Checkbutton(parent, text="👁 見せる", variable=shown,
+                        command=lambda: entry.configure(show="" if shown.get() else "*")).grid(
+            row=2, column=2, sticky="w", padx=4)
+        ttk.Label(parent, text="POP3Sポート").grid(row=3, column=0, sticky="e", padx=4, pady=2)
+        v["port"] = tk.IntVar(value=port)
+        ttk.Entry(parent, textvariable=v["port"], width=8).grid(row=3, column=1, sticky="w")
+        ttk.Label(parent, text="ふつうは995のままでOK").grid(row=3, column=2, sticky="w")
+        return v
+
+    def _test_login(self, host, port, use_ssl, username, password):
+        import poplib
+        cls = poplib.POP3_SSL if use_ssl else poplib.POP3
+        conn = cls(host, port, timeout=15)
+        try:
+            conn.user(username); conn.pass_(password); conn.stat()
+        finally:
+            try: conn.quit()
+            except Exception: pass
+
     def _setup_field(self, parent, label, row, initial):
         ttk.Label(parent, text=label).grid(row=row, column=0, sticky="e", padx=4, pady=2)
         var = tk.StringVar(value=initial)
         ttk.Entry(parent, textvariable=var, width=36).grid(row=row, column=1, sticky="w")
         return var
+
+    def open_fix_dialog(self, account=None, on_success=None):
+        """流れ: エラー/直したい → この画面(初回と同じフォーム) → テスト成功 → 保存して元の作業へ戻る。"""
+        a = account
+        if a is None:
+            sel = self._selected_accounts()
+            if not sel:
+                messagebox.showinfo("設定を直す", "まずアカウントを登録してください。")
+                return
+            a = sel[0]
+        dlg = tk.Toplevel(self)
+        dlg.title("設定を直す")
+        dlg.transient(self); dlg.grab_set()
+        try:
+            pw0 = load_password(file_name=credential_file(a["id"])) if saved_exists(file_name=credential_file(a["id"])) else ""
+        except Exception:
+            pw0 = ""
+        v = self._account_fields(dlg, a.get("host", ""), a.get("username", ""), pw0, int(a.get("port", 995)))
+        st = tk.StringVar(value="")
+        ttk.Label(dlg, textvariable=st, foreground="#c62828").grid(row=4, column=1, sticky="w", padx=6)
+        def test_and_save():
+            try:
+                p = int(v["port"].get())
+            except Exception:
+                p = 995
+            na = dict(a)
+            na.update({"host": v["host"].get().strip(), "username": v["addr"].get().strip(),
+                       "name": v["addr"].get().strip(), "port": p, "use_ssl": p != 110})
+            try:
+                self._test_login(na["host"], p, na["use_ssl"], na["username"], v["pw"].get())
+            except Exception as e:
+                st.set(self._error_hint(e))
+                self.log(f"設定の修正: 受信テスト失敗のため保存しませんでした（{e}）", error=True)
+                return
+            self.accounts = [na if x["id"] == na["id"] else x for x in self.accounts]
+            save_accounts(self.accounts)
+            try:
+                save_password(v["pw"].get(), file_name=credential_file(na["id"]))
+            except Exception as e2:
+                self.log(f"パスワード保存に失敗: {e2}", error=True)
+            self.log(f"設定を直しました（受信テスト成功）: {na['username']}", ok=True)
+            self._refresh_accounts_ui()
+            self.account_choice.set(na["name"])
+            dlg.destroy()
+            if on_success:
+                on_success()
+        ttk.Button(dlg, text="▶ 受信テストして保存する", command=test_and_save).grid(
+            row=5, column=1, sticky="w", padx=6, pady=8)
+        ttk.Button(dlg, text="やめる", command=dlg.destroy).grid(row=5, column=2, padx=2)
 
     def setup_and_receive(self):
         """登録前に必ず受信テストする。成功した時だけ登録する。
@@ -508,6 +575,21 @@ class App(tk.Tk):
         self.log(msg, ok=True)
         self.refresh()
 
+    def _offer_fix(self, account):
+        """受信エラーの直後に、探させずその場で直す場所を出す。"""
+        if account is None:
+            return
+        dlg = tk.Toplevel(self)
+        dlg.title("受信できませんでした")
+        dlg.transient(self); dlg.grab_set()
+        ttk.Label(dlg, text="受信できませんでした。サーバやパスワードの設定が違うかもしれません。").pack(padx=14, pady=10)
+        row = ttk.Frame(dlg); row.pack(pady=6)
+        def fix():
+            dlg.destroy()
+            self.open_fix_dialog(account=account, on_success=self.run_once)
+        ttk.Button(row, text="⚙ 設定を直す", command=fix).pack(side="left", padx=6)
+        ttk.Button(row, text="閉じる", command=dlg.destroy).pack(side="left", padx=6)
+
     def run_once(self):
         cfgs = self._configs()
         if not cfgs:
@@ -517,17 +599,20 @@ class App(tk.Tk):
         def job():
             total_p = total_t = 0
             failed = False
+            failed_acc = [None]
             for a, cfg in cfgs:
                 try:
                     p, t = check_once(cfg, self.tank, self.log)
                     total_p += p; total_t += t
                 except Exception as e:
                     failed = True
+                    if failed_acc[0] is None:
+                        failed_acc[0] = a
                     hint = self._error_hint(e)
                     self.log(f"エラー[{a.get('name') or a.get('username')}]: {hint}（詳細: {e}）", error=True)
             self.after(0, lambda: self._done_check(total_p, total_t))
             if failed:
-                self.after(0, lambda: messagebox.showerror("受信エラー", "一部のアカウントで受信できませんでした。ログタブで詳細を確認してください。"))
+                self.after(0, lambda: self._offer_fix(failed_acc[0]))
         threading.Thread(target=job, daemon=True).start()
 
     def start_poll(self):
