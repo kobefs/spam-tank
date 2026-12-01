@@ -100,7 +100,31 @@ class App(tk.Tk):
         ttk.Label(head, textvariable=self.tank_count, font=("", 11)).pack(side="left", padx=12)
         ttk.Label(head, textvariable=self.last_check).pack(side="right")
 
+        # 初回設定: アカウントが無い時だけ出る。サーバ・メールアドレス・パスワード・ポートの4つだけ
+        sf = ttk.LabelFrame(f, text="はじめの設定（この4つだけで受信できます）")
+        self.setup_frame = sf
+        sf.pack(fill="x", padx=10, pady=4)
+        self.s_host = self._setup_field(sf, "メールサーバ", 0, "")
+        self.s_addr = self._setup_field(sf, "メールアドレス", 1, "")
+        ttk.Label(sf, text="パスワード").grid(row=2, column=0, sticky="e", padx=4, pady=2)
+        self.s_pw = tk.StringVar()
+        self.s_pw_entry = ttk.Entry(sf, textvariable=self.s_pw, width=36, show="*")
+        self.s_pw_entry.grid(row=2, column=1, sticky="w")
+        self.s_pw_shown = tk.BooleanVar(value=False)
+        ttk.Checkbutton(sf, text="👁 見せる", variable=self.s_pw_shown,
+                        command=lambda: self.s_pw_entry.configure(
+                            show="" if self.s_pw_shown.get() else "*")).grid(row=2, column=2, sticky="w", padx=4)
+        ttk.Label(sf, text="POP3Sポート").grid(row=3, column=0, sticky="e", padx=4, pady=2)
+        self.s_port = tk.IntVar(value=995)
+        ttk.Entry(sf, textvariable=self.s_port, width=8).grid(row=3, column=1, sticky="w")
+        ttk.Label(sf, text="ふつうは995のままでOK").grid(row=3, column=2, sticky="w")
+        ttk.Button(sf, text="▶ 保存して受信する", command=self.setup_and_receive).grid(
+            row=4, column=1, sticky="w", pady=6)
+        ttk.Label(sf, text="パスワードは暗号化して保存します（平文では残しません）").grid(
+            row=5, column=1, sticky="w", pady=2)
+
         r1 = ttk.LabelFrame(f, text="① 受信する")
+        self.r1_frame = r1
         r1.pack(fill="x", padx=10, pady=4)
         row = ttk.Frame(r1); row.pack(fill="x", padx=6, pady=6)
         ttk.Label(row, text="アカウント:").pack(side="left")
@@ -159,8 +183,8 @@ class App(tk.Tk):
         form = ttk.Frame(tab); form.pack(side="left", fill="both", expand=True, padx=6, pady=6)
         self.f_name = self._field(form, "名前", 0, "")
         self.f_host = self._field(form, "メールサーバ", 1, "")
-        self.f_port = self._field(form, "ポート", 2, "995")
-        self.f_user = self._field(form, "ユーザー", 3, "")
+        self.f_port = self._field(form, "POP3Sポート", 2, "995")
+        self.f_user = self._field(form, "メールアドレス（ユーザー）", 3, "")
         # パスワード: 既定はマスク。目のマークで表示/非表示を切り替える
         ttk.Label(form, text="パスワード").grid(row=4, column=0, sticky="e", padx=4, pady=2)
         self.f_pw = tk.StringVar()
@@ -216,6 +240,35 @@ class App(tk.Tk):
 
     def _toggle_pw(self):
         self.pw_entry.configure(show="" if self.pw_shown.get() else "*")
+
+    def _setup_field(self, parent, label, row, initial):
+        ttk.Label(parent, text=label).grid(row=row, column=0, sticky="e", padx=4, pady=2)
+        var = tk.StringVar(value=initial)
+        ttk.Entry(parent, textvariable=var, width=36).grid(row=row, column=1, sticky="w")
+        return var
+
+    def setup_and_receive(self):
+        host = self.s_host.get().strip()
+        addr = self.s_addr.get().strip()
+        if not host or not addr or not self.s_pw.get():
+            messagebox.showinfo("はじめの設定", "メールサーバ、メールアドレス、パスワードを入れてください。")
+            return
+        try:
+            port = int(self.s_port.get())
+        except Exception:
+            port = 995
+        a = {"id": new_id(), "name": addr, "host": host, "port": port,
+             "use_ssl": port != 110, "username": addr, "delete_from_server": False}
+        self.accounts.append(a)
+        save_accounts(self.accounts)
+        try:
+            save_password(self.s_pw.get(), file_name=credential_file(a["id"]))
+        except Exception as e:
+            self.log(f"パスワード保存に失敗: {e}", error=True)
+        self.log(f"アカウント「{addr}」を登録しました。", ok=True)
+        self._refresh_accounts_ui()
+        self.account_choice.set(addr)
+        self.run_once()
 
     def _field(self, parent, label, row, initial, show=None):
         ttk.Label(parent, text=label).grid(row=row, column=0, sticky="e", padx=4, pady=2)
@@ -279,6 +332,14 @@ class App(tk.Tk):
 
     # ---------- アカウント管理 ----------
     def _refresh_accounts_ui(self):
+        # アカウントが無い時だけ初回設定を出し、ある時は隠す
+        if hasattr(self, "setup_frame"):
+            if self.accounts:
+                self.setup_frame.pack_forget()
+                self.r1_frame.pack(fill="x", padx=10, pady=4, after=self.setup_frame)
+            else:
+                self.setup_frame.pack(fill="x", padx=10, pady=4)
+                self.r1_frame.pack_forget()
         names = [a.get("name") or a.get("username") or "?" for a in self.accounts]
         self.account_combo["values"] = ["全部のアカウント"] + names if len(names) > 1 else names
         if names and self.account_choice.get() not in (["全部のアカウント"] + names):
