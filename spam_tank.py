@@ -55,6 +55,7 @@ class App(tk.Tk):
         self.status = tk.StringVar(value="「受信する」を押すと、怪しいメールだけがタンクに分かれます。")
         self.tank_count = tk.StringVar(value="")
         self.last_check = tk.StringVar(value="最終受信: まだ")
+        self.recv_stats = tk.StringVar(value="")
         self._build_menu()
         self._build_simple()
         self._build_expert()
@@ -74,7 +75,7 @@ class App(tk.Tk):
         m_tools.add_command(label="デモで試す", command=self.run_demo)
         m_tools.add_separator()
         m_tools.add_command(label="バージョン情報", command=lambda: messagebox.showinfo(
-            "迷惑メールタンク", "迷惑メールタンク v0.4\nソース公開: https://github.com/kobefs/spam-tank"))
+            "迷惑メールタンク", "迷惑メールタンク v0.5\nソース公開: https://github.com/kobefs/spam-tank"))
         menubar.add_cascade(label="ツール", menu=m_tools)
         self.config(menu=menubar)
 
@@ -98,6 +99,7 @@ class App(tk.Tk):
         head = ttk.Frame(f); head.pack(fill="x", padx=10, pady=6)
         ttk.Label(head, text="迷惑メールタンク", font=("", 14, "bold")).pack(side="left")
         ttk.Label(head, textvariable=self.tank_count, font=("", 11)).pack(side="left", padx=12)
+        ttk.Label(head, textvariable=self.recv_stats).pack(side="right", padx=8)
         ttk.Label(head, textvariable=self.last_check).pack(side="right")
 
         # 初回設定: アカウントが無い時だけ出る。サーバ・メールアドレス・パスワード・ポートの4つだけ
@@ -148,10 +150,10 @@ class App(tk.Tk):
         ttk.Button(sbar, text="全表示", command=self.clear_search).pack(side="left", padx=2)
         paned = ttk.PanedWindow(r2, orient="vertical"); paned.pack(fill="both", expand=True, padx=6, pady=2)
         top = ttk.Frame(paned); paned.add(top, weight=3)
-        self.tree = ttk.Treeview(top, columns=("score", "sender", "subject", "reasons"),
+        self.tree = ttk.Treeview(top, columns=("date", "score", "sender", "subject", "reasons"),
                                  show="headings", height=8, selectmode="extended")
-        for col, w, label in [("score", 60, "怪しさ"), ("sender", 180, "差出人"),
-                              ("subject", 240, "件名"), ("reasons", 400, "タンクに入った理由")]:
+        for col, w, label in [("date", 120, "受信日時"), ("score", 60, "怪しさ"), ("sender", 170, "差出人"),
+                              ("subject", 220, "件名"), ("reasons", 330, "タンクに入った理由")]:
             self.tree.heading(col, text=label); self.tree.column(col, width=w)
         self.tree.pack(fill="both", expand=True)
         self.tree.bind("<<TreeviewSelect>>", self.show_detail)
@@ -497,7 +499,8 @@ class App(tk.Tk):
         self._done_check(len(DEMO_MESSAGES), n)
 
     def _done_check(self, processed, tanked):
-        self.last_check.set(f"最終受信: {datetime.datetime.now().strftime('%H:%M')}")
+        self.last_check.set(f"最終受信: {datetime.datetime.now().strftime('%Y/%m/%d %H:%M')}")
+        self.recv_stats.set(f"今回の受信: {processed}件（タンクへ {tanked}件）")
         if tanked:
             msg = f"受信しました。{processed}件のうち{tanked}件がタンクに入りました。②で確認してください。"
         else:
@@ -609,9 +612,11 @@ class App(tk.Tk):
             self.tree.delete(item)
         q = self.query.get().strip() if hasattr(self, "query") else ""
         rows = self.tank.search(q) if q else self.tank.list_tank()
+        import datetime as _dt
         for row in rows:
-            tid, subject, sender, score, reasons, _ = row
-            self.tree.insert("", "end", iid=str(tid), values=(score, sender, subject, reasons))
+            tid, subject, sender, score, reasons, created = row
+            date_str = _dt.datetime.fromtimestamp(created).strftime("%Y/%m/%d %H:%M") if created else ""
+            self.tree.insert("", "end", iid=str(tid), values=(date_str, score, sender, subject, reasons))
         self.tank_count.set(f"タンクの中: {self.tank.count()}件")
         if hasattr(self, "detail_head"):
             self.detail_head.set("メールを選ぶと、ここに中身を表示します。")
