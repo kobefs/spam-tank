@@ -28,7 +28,7 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("迷惑メールタンク")
-        self.geometry("1020x680")
+        self.geometry("1020x780")
         self.tank = Tank()
         self.stop_flag = threading.Event()
         self.worker = None
@@ -130,6 +130,22 @@ class App(tk.Tk):
 
         ttk.Label(self, textvariable=self.status, wraplength=990).pack(fill="x", padx=10, pady=4)
 
+        # ログ(履歴は消えない。ファイル spam_tank.log にも同じ内容が残る)
+        lf = ttk.LabelFrame(self, text="ログ（何が起きたか、ここに残ります）")
+        lf.pack(fill="both", padx=10, pady=4)
+        lrow = ttk.Frame(lf); lrow.pack(fill="both", expand=True)
+        self.log_text = tk.Text(lrow, height=6, wrap="word", state="disabled")
+        self.log_text.tag_config("error", foreground="red")
+        self.log_text.tag_config("ok", foreground="green")
+        sb = ttk.Scrollbar(lrow, orient="vertical", command=self.log_text.yview)
+        self.log_text.configure(yscrollcommand=sb.set)
+        self.log_text.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        lbtn = ttk.Frame(lf); lbtn.pack(fill="x")
+        ttk.Button(lbtn, text="ログファイルを開く", command=self.open_log_file).pack(side="left", padx=4, pady=2)
+        ttk.Button(lbtn, text="表示をクリア", command=self.clear_log_view).pack(side="left", padx=4, pady=2)
+        self._load_log_tail()
+
         s = load_settings()
         if s.get("host"):
             self.host.set(s["host"])
@@ -160,16 +176,57 @@ class App(tk.Tk):
                          password=self.pw.get(), delete_from_server=self.delete_var.get(),
                          interval_sec=max(60, int(self.interval_min.get()) * 60))
 
-    def log(self, s):
-        self.after(0, lambda: self.status.set(s))
+    # ---------- ログとエラー表示 ----------
+    def log(self, s, error=False, ok=False):
+        """すべての出来事はここを通る。画面にもファイルにも残し、上書きで消さない。"""
+        line = f"{datetime.datetime.now().strftime('%H:%M:%S')} {s}"
+        try:
+            with open("spam_tank.log", "a", encoding="utf-8") as f:
+                f.write(f"{datetime.datetime.now().isoformat(timespec='seconds')} {s}\n")
+        except Exception:
+            pass
+        def append():
+            self.log_text.configure(state="normal")
+            tag = "error" if error else ("ok" if ok else "")
+            self.log_text.insert("end", line + "\n", tag)
+            self.log_text.see("end")
+            self.log_text.configure(state="disabled")
+            self.status.set(s)
+        self.after(0, append)
+
+    def _load_log_tail(self):
+        """起動時に前回のログ末尾を読み、続きが見えるようにする。"""
+        try:
+            with open("spam_tank.log", encoding="utf-8") as f:
+                lines = f.readlines()[-30:]
+        except Exception:
+            return
+        self.log_text.configure(state="normal")
+        for ln in lines:
+            self.log_text.insert("end", ln)
+        self.log_text.see("end")
+        self.log_text.configure(state="disabled")
+
+    def open_log_file(self):
+        import os
+        try:
+            os.startfile(os.path.abspath("spam_tank.log"))
+        except Exception as e:
+            messagebox.showinfo("ログ", f"ログファイルを開けませんでした: {e}")
+
+    def clear_log_view(self):
+        self.log_text.configure(state="normal")
+        self.log_text.delete("1.0", "end")
+        self.log_text.configure(state="disabled")
 
     def _done_check(self, processed, tanked):
         now = datetime.datetime.now().strftime("%H:%M")
         self.last_check.set(f"最終受信: {now}")
         if tanked:
-            self.status.set(f"受信しました。{processed}件のうち{tanked}件がタンクに入りました。下の②で確認してください。")
+            msg = f"受信しました。{processed}件のうち{tanked}件がタンクに入りました。下の②で確認してください。"
         else:
-            self.status.set(f"受信しました。{processed}件すべて通常メールでした。タンクには何も入っていません。")
+            msg = f"受信しました。{processed}件すべて通常メールでした。タンクには何も入っていません。"
+        self.log(msg, ok=True)
         self.refresh()
 
     # ---------- ① 受信 ----------
@@ -181,14 +238,29 @@ class App(tk.Tk):
                 self.tank.add(f"demo-{i}", raw, v); n += 1
         self._done_check(len(DEMO_MESSAGES), n)
 
+    def _error_hint(self, e):
+        s = str(e).lower()
+        if "err" in s and ("auth" in s or "login" in s or "password" in s):
+            return "ログインに失敗しました。ユーザー名とパスワードを確認してください。"
+        if "getaddrinfo" in s or "name or service" in s or "11001" in s:
+            return "サーバが見つかりません。メールサーバ名を確認してください。"
+        if "timed out" in s or "timeout" in s or "10060" in s:
+            return "サーバに繋がりませんでした。ネット接続とサーバ名を確認してください。"
+        if "ssl" in s or "certificate" in s:
+            return "暗号化(SSL)の接続で失敗しました。サーバの設定を確認してください。"
+        return "受信できませんでした。設定を確認してください。"
+
     def run_once(self):
         self.status.set("受信中です…")
+        self.log("受信をはじめます")
         def job():
             try:
                 p, t = check_once(self._config(), self.tank, self.log)
                 self.after(0, lambda: self._done_check(p, t))
             except Exception as e:
-                self.log(f"受信できませんでした: {e}（サーバ名・ユーザー・パスワードを確認してください）")
+                hint = self._error_hint(e)
+                self.log(f"エラー: {hint}（詳細: {e}）", error=True)
+                self.after(0, lambda: messagebox.showerror("受信エラー", f"{hint}\n\n詳細: {e}"))
         threading.Thread(target=job, daemon=True).start()
 
     def start_poll(self):
@@ -200,27 +272,27 @@ class App(tk.Tk):
             run_polling(self._config(), self.tank, self.log, should_stop=self.stop_flag.is_set)
             self.after(0, self.refresh)
         self.worker = threading.Thread(target=job, daemon=True); self.worker.start()
-        self.status.set(f"自動受信中です（{self.interval_min.get()}分ごと）。「とめる」か STOP_TANK ファイルで止まります。連続エラー3回・最大100回でも自動停止します。")
+        self.log(f"自動受信をはじめました（{self.interval_min.get()}分ごと）。「とめる」か STOP_TANK ファイルで止まります。連続エラー3回・最大100回でも自動停止します。", ok=True)
 
     def stop_poll(self):
-        self.stop_flag.set(); self.status.set("自動受信をとめます。")
+        self.stop_flag.set(); self.log("自動受信をとめます。")
 
     def register(self):
         self._config()
         try:
             register_task(self.schedule.get())
             label = {"HOURLY1": "1時間ごと", "HOURLY3": "3時間ごと", "DAILY9": "毎日9時"}[self.schedule.get()]
-            self.status.set(f"Windowsタスクに任せました（{label}に1回だけ受信して終了します。この画面を閉じても大丈夫です）。")
+            self.log(f"Windowsタスクに任せました（{label}に1回だけ受信して終了します。この画面を閉じても大丈夫です）。", ok=True)
         except Exception as e:
-            self.status.set(f"タスク登録に失敗: {e}")
+            self.log(f"タスク登録に失敗: {e}", error=True)
         self._refresh_task_status()
 
     def unregister(self):
         try:
             unregister_task()
-            self.status.set("Windowsタスクへの依頼を取り消しました。")
+            self.log("Windowsタスクへの依頼を取り消しました。", ok=True)
         except Exception as e:
-            self.status.set(f"タスク解除に失敗: {e}")
+            self.log(f"タスク解除に失敗: {e}", error=True)
         self._refresh_task_status()
 
     def _refresh_task_status(self):
@@ -273,7 +345,7 @@ class App(tk.Tk):
             p = self.tank.restore_to_eml(tid)
             if p:
                 paths.append(p)
-        self.status.set("誤判定を解除しました。メールソフトへ取り込める形(.eml)で書き出したので、取り込めば元通り読めます: " + ", ".join(paths))
+        self.log("誤判定を解除しました。メールソフトへ取り込める形(.eml)で書き出したので、取り込めば元通り読めます: " + ", ".join(paths), ok=True)
         self.refresh()
 
     def discard(self):
@@ -283,12 +355,12 @@ class App(tk.Tk):
         if not messagebox.askyesno("捨てる", f"選んだ{len(ids)}件をタンクから完全に捨てます。よろしいですか？"):
             return
         n = sum(self.tank.discard(tid) for tid in ids)
-        self.status.set(f"{n}件を捨てました。")
+        self.log(f"{n}件を迷惑メールとして捨てました。", ok=True)
         self.refresh()
 
     def purge(self):
         n = self.tank.purge_expired()
-        self.status.set(f"保持期限(15日)を過ぎた分を {n} 件捨てました。")
+        self.log(f"保持期限(15日)を過ぎた分を {n} 件捨てました。", ok=True)
         self.refresh()
 
 def auto_once():
