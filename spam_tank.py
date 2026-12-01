@@ -74,7 +74,7 @@ class App(tk.Tk):
         m_tools.add_command(label="デモで試す", command=self.run_demo)
         m_tools.add_separator()
         m_tools.add_command(label="バージョン情報", command=lambda: messagebox.showinfo(
-            "迷惑メールタンク", "迷惑メールタンク v0.3\nソース公開: https://github.com/kobefs/spam-tank"))
+            "迷惑メールタンク", "迷惑メールタンク v0.4\nソース公開: https://github.com/kobefs/spam-tank"))
         menubar.add_cascade(label="ツール", menu=m_tools)
         self.config(menu=menubar)
 
@@ -118,8 +118,10 @@ class App(tk.Tk):
         self.s_port = tk.IntVar(value=995)
         ttk.Entry(sf, textvariable=self.s_port, width=8).grid(row=3, column=1, sticky="w")
         ttk.Label(sf, text="ふつうは995のままでOK").grid(row=3, column=2, sticky="w")
-        ttk.Button(sf, text="▶ 保存して受信する", command=self.setup_and_receive).grid(
+        ttk.Button(sf, text="▶ 受信テストして登録する", command=self.setup_and_receive).grid(
             row=4, column=1, sticky="w", pady=6)
+        ttk.Label(sf, text="まず実際に受信できるか試します。成功した時だけ登録されるので、間違えたまま登録されません").grid(
+            row=6, column=1, sticky="w", pady=2)
         ttk.Label(sf, text="パスワードは暗号化して保存します（平文では残しません）").grid(
             row=5, column=1, sticky="w", pady=2)
 
@@ -202,7 +204,8 @@ class App(tk.Tk):
         ttk.Checkbutton(form, text="パスワードを保存する(暗号化のみ・平文なし)",
                         variable=self.f_savepw).grid(row=7, column=1, sticky="w", pady=2)
         btns = ttk.Frame(form); btns.grid(row=8, column=1, sticky="w", pady=8)
-        ttk.Button(btns, text="保存する", command=self.save_account).pack(side="left", padx=4)
+        ttk.Button(btns, text="受信テストして保存する", command=self.test_and_save_account).pack(side="left", padx=4)
+        ttk.Button(btns, text="テストなしで保存", command=self.save_account).pack(side="left", padx=4)
         ttk.Button(btns, text="接続テスト", command=self.test_connection).pack(side="left", padx=4)
         ttk.Button(btns, text="このアカウントを削除", command=self.delete_account).pack(side="left", padx=4)
 
@@ -248,6 +251,8 @@ class App(tk.Tk):
         return var
 
     def setup_and_receive(self):
+        """登録前に必ず受信テストする。成功した時だけ登録する。
+        テスト = 実際に1回受信してみること。失敗したら登録せず、直して再挑戦できる。"""
         host = self.s_host.get().strip()
         addr = self.s_addr.get().strip()
         if not host or not addr or not self.s_pw.get():
@@ -259,16 +264,29 @@ class App(tk.Tk):
             port = 995
         a = {"id": new_id(), "name": addr, "host": host, "port": port,
              "use_ssl": port != 110, "username": addr, "delete_from_server": False}
-        self.accounts.append(a)
-        save_accounts(self.accounts)
-        try:
-            save_password(self.s_pw.get(), file_name=credential_file(a["id"]))
-        except Exception as e:
-            self.log(f"パスワード保存に失敗: {e}", error=True)
-        self.log(f"アカウント「{addr}」を登録しました。", ok=True)
-        self._refresh_accounts_ui()
-        self.account_choice.set(addr)
-        self.run_once()
+        cfg = account_config(a, self.s_pw.get())
+        self.status.set("受信テスト中です…")
+        def job():
+            try:
+                p, t = check_once(cfg, self.tank, self.log)
+            except Exception as e:
+                hint = self._error_hint(e)
+                self.log(f"受信テスト失敗: {hint}（詳細: {e}）登録はしていません。", error=True)
+                self.after(0, lambda: messagebox.showerror(
+                    "受信テスト失敗", f"{hint}\n\n登録はしていません。入力を直して、もう一度試してください。\n\n詳細: {e}"))
+                return
+            # 成功した時だけ登録する
+            self.accounts.append(a)
+            save_accounts(self.accounts)
+            try:
+                save_password(self.s_pw.get(), file_name=credential_file(a["id"]))
+            except Exception as e2:
+                self.log(f"パスワード保存に失敗: {e2}", error=True)
+            self.log(f"受信テスト成功。アカウント「{addr}」を登録しました。", ok=True)
+            self.after(0, lambda: (self._refresh_accounts_ui(),
+                                   self.account_choice.set(addr),
+                                   self._done_check(p, t)))
+        threading.Thread(target=job, daemon=True).start()
 
     def _field(self, parent, label, row, initial, show=None):
         ttk.Label(parent, text=label).grid(row=row, column=0, sticky="e", padx=4, pady=2)
@@ -409,6 +427,30 @@ class App(tk.Tk):
             self.log(f"パスワード保存に失敗: {e}", error=True)
         self.log(f"アカウント「{a['name'] or a['username']}」を保存しました。", ok=True)
         self._refresh_accounts_ui()
+
+    def test_and_save_account(self):
+        """保存前にも受信テスト(ログイン確認)を必須にする。失敗したら保存しない。"""
+        import poplib
+        a = self._form_account()
+        if not a["host"] or not a["username"]:
+            messagebox.showinfo("アカウント", "メールサーバとユーザーを入れてください。")
+            return
+        try:
+            cls = poplib.POP3_SSL if a["use_ssl"] else poplib.POP3
+            conn = cls(a["host"], a["port"], timeout=15)
+            try:
+                conn.user(a["username"]); conn.pass_(self.f_pw.get())
+                conn.stat()
+            finally:
+                try: conn.quit()
+                except Exception: pass
+        except Exception as e:
+            hint = self._error_hint(e)
+            self.log(f"受信テスト失敗のため保存しませんでした: {hint}（詳細: {e}）", error=True)
+            messagebox.showerror("受信テスト失敗", f"{hint}\n\n保存はしていません。\n\n詳細: {e}")
+            return
+        self.log("受信テスト成功。保存します。", ok=True)
+        self.save_account()
 
     def delete_account(self):
         if not self.editing_id:
