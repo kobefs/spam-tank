@@ -42,6 +42,10 @@ def load_account_password(a):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
+        try:
+            self.iconbitmap(_os.path.join(BASE_DIR, "spam_tank.ico"))
+        except Exception:
+            pass
         self.title("迷惑メールタンク")
         self.geometry("980x640")
         self.tank = Tank()
@@ -54,6 +58,7 @@ class App(tk.Tk):
         self.mode = tk.StringVar(value=ui.get("ui_mode") or "simple")
         self.interval_min = tk.IntVar(value=int(ui.get("interval_min") or 10))
         self.status = tk.StringVar(value="「受信する」を押すと、怪しいメールだけがタンクに分かれます。")
+        self.connection_status = tk.StringVar(value="●未確認")
         self.tank_count = tk.StringVar(value="")
         self.last_check = tk.StringVar(value=ui.get("last_check") or "最終受信: まだ")
         self.recv_stats = tk.StringVar(value=ui.get("recv_stats") or "")
@@ -101,6 +106,7 @@ class App(tk.Tk):
         head = ttk.Frame(f); head.pack(fill="x", padx=10, pady=6)
         ttk.Label(head, text="迷惑メールタンク", font=("", 14, "bold")).pack(side="left")
         ttk.Label(head, textvariable=self.tank_count, font=("", 11)).pack(side="left", padx=12)
+        ttk.Button(head, text="履歴", command=self.open_history).pack(side="right", padx=4)
         ttk.Label(head, textvariable=self.recv_stats).pack(side="right", padx=8)
         ttk.Label(head, textvariable=self.last_check).pack(side="right")
 
@@ -114,8 +120,7 @@ class App(tk.Tk):
             row=4, column=1, sticky="w", pady=6)
         ttk.Label(sf, text="まず実際に受信できるか試します。成功した時だけ登録されるので、間違えたまま登録されません").grid(
             row=6, column=1, sticky="w", pady=2)
-        self.s_savepw = tk.BooleanVar(value=False)
-        ttk.Checkbutton(sf, text="パスワードを保存する（暗号化・既定は保存しない）", variable=self.s_savepw).grid(
+        ttk.Label(sf, text="パスワードは暗号化して保存します").grid(
             row=5, column=1, sticky="w", pady=2)
 
         r1 = ttk.LabelFrame(f, text="① 受信する")
@@ -131,6 +136,8 @@ class App(tk.Tk):
         ttk.Button(row, text="自動受信をはじめる", command=self.start_poll).pack(side="left", padx=2)
         ttk.Button(row, text="とめる", command=self.stop_poll).pack(side="left", padx=2)
         ttk.Label(row, text="アカウントの追加は「表示 → エキスパートモード」にあります").pack(side="left", padx=10)
+
+        ttk.Label(r1, textvariable=self.connection_status).pack(fill="x", padx=6, pady=(0, 4))
 
         r2 = ttk.LabelFrame(f, text="② タンクに入ったメールを確認する")
         self.r2_frame = r2
@@ -191,9 +198,7 @@ class App(tk.Tk):
         self.f_del = tk.BooleanVar(value=False)
         ttk.Checkbutton(form, text="受信した迷惑メールはサーバから消してタンクにだけ残す",
                         variable=self.f_del).grid(row=6, column=1, sticky="w", pady=2)
-        self.f_savepw = tk.BooleanVar(value=False)
-        ttk.Checkbutton(form, text="パスワードを保存する(暗号化のみ・平文なし)",
-                        variable=self.f_savepw).grid(row=7, column=1, sticky="w", pady=2)
+        ttk.Label(form, text="パスワードは暗号化して保存します").grid(row=7, column=1, sticky="w", pady=2)
         btns = ttk.Frame(form); btns.grid(row=8, column=1, sticky="w", pady=8)
         ttk.Button(btns, text="受信テストして保存する", command=self.test_and_save_account).pack(side="left", padx=4)
         ttk.Button(btns, text="接続テスト", command=self.test_connection).pack(side="left", padx=4)
@@ -289,8 +294,7 @@ class App(tk.Tk):
             pw0 = ""
         pw0 = self.session_passwords.get(a["id"], pw0)
         v = self._account_fields(dlg, a.get("host", ""), a.get("username", ""), pw0, int(a.get("port", 995)))
-        remember = tk.BooleanVar(value=saved_exists(file_name=credential_file(a["id"])))
-        ttk.Checkbutton(dlg, text="パスワードを保存する（暗号化）", variable=remember).grid(row=6, column=1, sticky="w")
+        ttk.Label(dlg, text="パスワードは暗号化して保存します").grid(row=6, column=1, sticky="w")
         st = tk.StringVar(value="")
         ttk.Label(dlg, textvariable=st, foreground="#c62828").grid(row=4, column=1, sticky="w", padx=6)
         def test_and_save():
@@ -304,17 +308,16 @@ class App(tk.Tk):
             try:
                 self._test_login(na["host"], p, na["use_ssl"], na["username"], v["pw"].get())
             except Exception as e:
+                self._connection_result(na, False)
                 st.set(self._error_hint(e))
                 self.log(f"設定の修正: 受信テスト失敗のため保存しませんでした（{e}）", error=True)
                 return
+            self._connection_result(na, True)
             self.accounts = [na if x["id"] == na["id"] else x for x in self.accounts]
             save_accounts(self.accounts)
             self.session_passwords[na["id"]] = v["pw"].get()
             try:
-                if remember.get():
-                    save_password(v["pw"].get(), file_name=credential_file(na["id"]))
-                else:
-                    forget_password(file_name=credential_file(na["id"]))
+                save_password(v["pw"].get(), file_name=credential_file(na["id"]))
             except Exception as e2:
                 self.log(f"パスワード保存に失敗: {e2}", error=True)
             self.log(f"設定を直しました（受信テスト成功）: {na['username']}", ok=True)
@@ -344,25 +347,25 @@ class App(tk.Tk):
         a = {"id": new_id(), "name": addr, "host": host, "port": port,
              "use_ssl": port != 110, "username": addr, "delete_from_server": False}
         cfg = account_config(a, self.s_pw.get())
-        remember = self.s_savepw.get()
         self.status.set("受信テスト中です…")
         def job():
             try:
                 p, t = check_once(cfg, self.tank, self.log)
             except Exception as e:
                 hint = self._error_hint(e)
+                self._connection_result(a, False)
                 self.log(f"受信テスト失敗: {hint}（詳細: {e}）登録はしていません。", error=True)
                 return
+            self._connection_result(a, True)
             # 成功した時だけ登録する
             def complete():
                 self.accounts.append(a)
                 save_accounts(self.accounts)
                 self.session_passwords[a["id"]] = cfg.password
-                if remember:
-                    try:
-                        save_password(cfg.password, file_name=credential_file(a["id"]))
-                    except Exception as e2:
-                        self.log(f"パスワード保存に失敗: {e2}", error=True)
+                try:
+                    save_password(cfg.password, file_name=credential_file(a["id"]))
+                except Exception as e2:
+                    self.log(f"パスワード保存に失敗: {e2}", error=True)
                 self.s_pw.set("")
                 self._refresh_accounts_ui()
                 self.account_choice.set(addr)
@@ -405,6 +408,37 @@ class App(tk.Tk):
             self.log_text.insert("end", ln)
         self.log_text.see("end")
         self.log_text.configure(state="disabled")
+
+    def _connection_result(self, account, success):
+        name = account.get("name") or account.get("username") or ""
+        state = "●接続OK" if success else "●接続エラー"
+        text = f"{state} {name} ({datetime.datetime.now():%H:%M}に確認)"
+        self.after(0, lambda: self.connection_status.set(text))
+
+    def open_history(self):
+        dlg = tk.Toplevel(self)
+        dlg.title("履歴（情報ログ）")
+        dlg.geometry("800x450")
+        text = tk.Text(dlg, wrap="word", state="disabled")
+        scroll = ttk.Scrollbar(dlg, command=text.yview)
+        scroll.pack(side="right", fill="y")
+        text.configure(yscrollcommand=scroll.set)
+        def reload():
+            try:
+                with open("spam_tank.log", encoding="utf-8") as source:
+                    content = source.read()
+            except FileNotFoundError:
+                content = ""
+            except OSError as e:
+                content = f"ログファイルを読めませんでした: {e}"
+            text.configure(state="normal")
+            text.delete("1.0", "end")
+            text.insert("1.0", content)
+            text.see("end")
+            text.configure(state="disabled")
+        ttk.Button(dlg, text="更新", command=reload).pack(side="bottom", pady=4)
+        text.pack(fill="both", expand=True)
+        reload()
 
     def open_log_file(self):
         import os
@@ -463,7 +497,7 @@ class App(tk.Tk):
         for v, val in [(self.f_name, ""), (self.f_host, ""), (self.f_port, "995"),
                        (self.f_user, ""), (self.f_pw, "")]:
             v.set(val)
-        self.f_ssl.set(True); self.f_del.set(False); self.f_savepw.set(False)
+        self.f_ssl.set(True); self.f_del.set(False)
 
     def _on_account_select(self, _e=None):
         sel = self.acc_list.curselection()
@@ -474,8 +508,6 @@ class App(tk.Tk):
         self.f_name.set(a.get("name", "")); self.f_host.set(a.get("host", ""))
         self.f_port.set(str(a.get("port") or 995)); self.f_user.set(a.get("username", ""))
         self.f_ssl.set(bool(a.get("use_ssl", True))); self.f_del.set(bool(a.get("delete_from_server")))
-        cf = credential_file(a["id"])
-        self.f_savepw.set(saved_exists(file_name=cf))
         self.f_pw.set(self.session_passwords.get(a["id"], load_account_password(a)))
         self.pw_shown.set(False); self._toggle_pw()  # アカウントを切り替えたら必ずマスクに戻す
 
@@ -502,10 +534,7 @@ class App(tk.Tk):
         self.session_passwords[a["id"]] = self.f_pw.get()
         cf = credential_file(a["id"])
         try:
-            if self.f_savepw.get() and self.f_pw.get():
-                save_password(self.f_pw.get(), file_name=cf)
-            elif not self.f_savepw.get():
-                forget_password(file_name=cf)
+            save_password(self.f_pw.get(), file_name=cf)
         except Exception as e:
             self.log(f"パスワード保存に失敗: {e}", error=True)
         self.log(f"アカウント「{a['name'] or a['username']}」を保存しました。", ok=True)
@@ -529,9 +558,11 @@ class App(tk.Tk):
                 except Exception: pass
         except Exception as e:
             hint = self._error_hint(e)
+            self._connection_result(a, False)
             self.log(f"受信テスト失敗のため保存しませんでした: {hint}（詳細: {e}）", error=True)
             messagebox.showerror("受信テスト失敗", f"{hint}\n\n保存はしていません。\n\n詳細: {e}")
             return
+        self._connection_result(a, True)
         self.log("受信テスト成功。保存します。", ok=True)
         self.save_account()
 
@@ -557,6 +588,7 @@ class App(tk.Tk):
             try:
                 conn.user(a["username"]); conn.pass_(self.f_pw.get())
                 n, _size = conn.stat()
+                self._connection_result(a, True)
                 messagebox.showinfo("接続テスト", f"接続できました。サーバに {n} 件のメールがあります。")
                 self.log(f"接続テスト成功: {a['host']} に {n} 件", ok=True)
             finally:
@@ -564,6 +596,7 @@ class App(tk.Tk):
                 except Exception: pass
         except Exception as e:
             hint = self._error_hint(e)
+            self._connection_result(a, False)
             self.log(f"接続テスト失敗: {hint}（詳細: {e}）", error=True)
             messagebox.showerror("接続テスト", f"{hint}\n\n詳細: {e}")
 
@@ -618,8 +651,10 @@ class App(tk.Tk):
             for a, cfg in cfgs:
                 try:
                     p, t = check_once(cfg, self.tank, self.log)
+                    self._connection_result(a, True)
                     total_p += p; total_t += t
                 except Exception as e:
+                    self._connection_result(a, False)
                     failed = True
                     if failed_acc[0] is None:
                         failed_acc[0] = a
@@ -639,7 +674,7 @@ class App(tk.Tk):
             return
         cfgs = self._configs()
         if not cfgs:
-            messagebox.showinfo("自動受信", "アカウントがありません。エキスパートモードで追加してください。")
+            self.log("自動受信: アカウントがありません。エキスパートモードで追加してください。", error=True)
             return
         self.stop_flag.clear()
         try:
@@ -656,13 +691,14 @@ class App(tk.Tk):
                     total_p = total_t = 0
                     for _a, cfg in cfgs:
                         p, t = check_once(cfg, self.tank, self.log)
+                        self._connection_result(_a, True)
                         total_p += p; total_t += t
                     errors = 0
                     self.after(0, lambda p=total_p, t=total_t: self._done_check(p, t))
                 except Exception as e:
                     errors += 1
                     self.log(f"自動受信エラー({errors}/{MAX_ERRORS}): {e}", error=True)
-                    self.after(0, lambda a=_a: self._offer_fix(a))
+                    self._connection_result(_a, False)
                     if errors >= MAX_ERRORS:
                         self.log("連続エラーのため自動受信を停止しました。", error=True); return
                 waited = 0
