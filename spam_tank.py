@@ -74,7 +74,7 @@ class App(tk.Tk):
         m_tools.add_command(label="デモで試す", command=self.run_demo)
         m_tools.add_separator()
         m_tools.add_command(label="バージョン情報", command=lambda: messagebox.showinfo(
-            "迷惑メールタンク", "迷惑メールタンク v0.2\nソース公開: https://github.com/kobefs/spam-tank"))
+            "迷惑メールタンク", "迷惑メールタンク v0.3\nソース公開: https://github.com/kobefs/spam-tank"))
         menubar.add_cascade(label="ツール", menu=m_tools)
         self.config(menu=menubar)
 
