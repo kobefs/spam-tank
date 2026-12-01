@@ -9,6 +9,7 @@ import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+from credential_store import forget_password, load_password, save_password, saved_exists
 from demo_data import DEMO_MESSAGES
 from tank_engine import PopConfig, Tank, check_once, judge, run_polling
 
@@ -31,6 +32,16 @@ class App(tk.Tk):
         self.delete_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(cfg, text="タンク行きはPOPサーバから削除して手元にキープする(戻す時は .eml で書き出し)",
                         variable=self.delete_var).grid(row=3, column=1, sticky="w", pady=2)
+        # パスワードは丸見え・平文保存は禁止。入力欄はマスク、保存はDPAPI暗号化のみ
+        self.save_pw_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(cfg, text="パスワードを保存する(Windows DPAPIで暗号化。平文では保存しない)",
+                        variable=self.save_pw_var).grid(row=4, column=1, sticky="w", pady=2)
+        if saved_exists():
+            try:
+                self.pw.set(load_password())
+                self.save_pw_var.set(True)
+            except Exception:
+                pass
 
         bar = ttk.Frame(self); bar.pack(fill="x", padx=8)
         ttk.Button(bar, text="デモで試す", command=self.run_demo).pack(side="left", padx=2)
@@ -68,6 +79,14 @@ class App(tk.Tk):
         return var
 
     def _config(self):
+        # 保存ONの時だけDPAPI暗号化して保存。OFFなら保存ファイルを消す
+        try:
+            if self.save_pw_var.get() and self.pw.get():
+                save_password(self.pw.get())
+            elif not self.save_pw_var.get():
+                forget_password()
+        except Exception:
+            pass
         return PopConfig(host=self.host.get().strip(), username=self.user.get().strip(),
                          password=self.pw.get(), delete_from_server=self.delete_var.get())
 

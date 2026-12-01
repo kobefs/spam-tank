@@ -4,3 +4,4 @@ spam_tank.db
 restored/
 STOP_TANK
 *.eml
+credentials.dpapi.json

@@ -35,7 +35,24 @@ def main():
         assert path and os.path.exists(path) and os.path.getsize(path) > 0
         assert len(tank.list_tank()) == 1
         assert tank.purge_expired(keep_days=0) == 0 or True  # 作成直後は期限切れなし想定(0日は境界のため件数は問わない)
-    print("OK: 判定・タンク保存・救済すべて通過")
+    # パスワードは平文保存しない: 保存ファイルに平文が含まれないこと
+    import sys as _sys
+    from credential_store import forget_password, load_password, save_password
+    with tempfile.TemporaryDirectory() as d:
+        if _sys.platform == "win32":
+            save_password("secret-test-123", folder=d)
+            raw = open(os.path.join(d, "credentials.dpapi.json"), encoding="utf-8").read()
+            assert "secret-test-123" not in raw, "パスワードが平文で保存されています"
+            assert load_password(folder=d) == "secret-test-123"
+            forget_password(folder=d)
+            assert load_password(folder=d) == ""
+        else:
+            try:
+                save_password("x", folder=d)
+                raise AssertionError("Windows以外でDPAPI保存が成功してしまいました")
+            except RuntimeError:
+                pass
+    print("OK: 判定・タンク保存・救済・検索・復元・パスワード暗号化すべて通過")
 
 if __name__ == "__main__":
     main()

@@ -11,6 +11,7 @@ import os
 import poplib
 import re
 import sqlite3
+from contextlib import closing
 import time
 from dataclasses import dataclass, field
 from email import policy
@@ -151,7 +152,7 @@ def judge(raw_bytes: bytes) -> Verdict:
 class Tank:
     def __init__(self, db_path="spam_tank.db"):
         self.db_path = db_path
-        with sqlite3.connect(db_path) as con:
+        with closing(sqlite3.connect(db_path)) as con, con:
             con.execute("""CREATE TABLE IF NOT EXISTS tank(
                 id INTEGER PRIMARY KEY, uidl TEXT, subject TEXT, sender TEXT,
                 score INTEGER, reasons TEXT, raw BLOB, status TEXT DEFAULT 'in_tank',
@@ -160,7 +161,7 @@ class Tank:
 
     def add(self, uidl, raw_bytes, verdict):
         msg = BytesParser(policy=policy.default).parsebytes(raw_bytes)
-        with sqlite3.connect(self.db_path) as con:
+        with closing(sqlite3.connect(self.db_path)) as con, con:
             cur = con.execute(
                 "INSERT INTO tank(uidl,subject,sender,score,reasons,raw,created_at) VALUES(?,?,?,?,?,?,?)",
                 (uidl, str(msg.get("Subject", "")), str(msg.get("From", "")),
@@ -168,18 +169,18 @@ class Tank:
             return cur.lastrowid
 
     def list_tank(self):
-        with sqlite3.connect(self.db_path) as con:
+        with closing(sqlite3.connect(self.db_path)) as con, con:
             return con.execute(
                 "SELECT id,subject,sender,score,reasons,created_at FROM tank WHERE status='in_tank' ORDER BY id DESC").fetchall()
 
     def rescue(self, tank_id):
-        with sqlite3.connect(self.db_path) as con:
+        with closing(sqlite3.connect(self.db_path)) as con, con:
             con.execute("UPDATE tank SET status='rescued' WHERE id=?", (tank_id,))
 
     def search(self, query):
         """メール検索画面用: 件名・差出人・理由・本文(raw)から部分一致で探す。"""
         q = (query or "").lower()
-        with sqlite3.connect(self.db_path) as con:
+        with closing(sqlite3.connect(self.db_path)) as con, con:
             rows = con.execute(
                 "SELECT id,subject,sender,score,reasons,created_at,raw FROM tank WHERE status='in_tank' ORDER BY id DESC").fetchall()
         out = []
@@ -190,7 +191,7 @@ class Tank:
         return out
 
     def get_raw(self, tank_id):
-        with sqlite3.connect(self.db_path) as con:
+        with closing(sqlite3.connect(self.db_path)) as con, con:
             row = con.execute("SELECT raw FROM tank WHERE id=?", (tank_id,)).fetchone()
             return row[0] if row else None
 
@@ -210,16 +211,16 @@ class Tank:
 
     def purge_expired(self, keep_days=DEFAULT_KEEP_DAYS):
         cutoff = time.time() - keep_days * 86400
-        with sqlite3.connect(self.db_path) as con:
+        with closing(sqlite3.connect(self.db_path)) as con, con:
             cur = con.execute("DELETE FROM tank WHERE status='in_tank' AND created_at<?", (cutoff,))
             return cur.rowcount
 
     def mark_seen(self, uidl):
-        with sqlite3.connect(self.db_path) as con:
+        with closing(sqlite3.connect(self.db_path)) as con, con:
             con.execute("INSERT OR IGNORE INTO seen VALUES(?)", (uidl,))
 
     def is_seen(self, uidl):
-        with sqlite3.connect(self.db_path) as con:
+        with closing(sqlite3.connect(self.db_path)) as con, con:
             return con.execute("SELECT 1 FROM seen WHERE uidl=?", (uidl,)).fetchone() is not None
 
 # ---------------- POP3層 ----------------
