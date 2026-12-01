@@ -78,7 +78,24 @@ def main():
         assert det and det["subject"] and det["body"], "詳細プレビューが取れません"
         assert tk2.count() == 1
         assert tk2.discard(tid) == 1 and tk2.count() == 0, "完全削除が効いていません"
-    print("OK: 判定・タンク保存・救済・検索・復元・詳細・完全削除・パスワード暗号化・タスク登録・設定保存すべて通過")
+    # 複数アカウント保存(パスワード混入なし)と旧形式からの移行
+    from accounts_store import load_accounts, save_accounts
+    with tempfile.TemporaryDirectory() as d:
+        save_accounts([{"id": "a1", "name": "店", "host": "pop1.example", "port": 995,
+                        "use_ssl": True, "username": "u1", "delete_from_server": False,
+                        "password": "must-not-be-saved"},
+                       {"id": "b2", "name": "個人", "host": "pop2.example", "port": 110,
+                        "use_ssl": False, "username": "u2", "delete_from_server": True}], folder=d)
+        raw = open(os.path.join(d, "accounts.json"), encoding="utf-8").read()
+        assert "must-not-be-saved" not in raw
+        accs = load_accounts(folder=d)
+        assert len(accs) == 2 and accs[1]["host"] == "pop2.example"
+    with tempfile.TemporaryDirectory() as d:
+        with open(os.path.join(d, "spam_tank_config.json"), "w", encoding="utf-8") as f:
+            f.write('{"host": "old.example", "username": "old-u", "port": 995, "use_ssl": true}')
+        accs = load_accounts(folder=d)
+        assert len(accs) == 1 and accs[0]["id"] == "default" and accs[0]["host"] == "old.example"
+    print("OK: 判定・タンク保存・救済・検索・復元・詳細・完全削除・パスワード暗号化・タスク登録・設定保存・複数アカウントすべて通過")
 
 if __name__ == "__main__":
     main()

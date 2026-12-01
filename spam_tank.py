@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """
 迷惑メールタンク - UI (Tkinter)
-使う人の流れで設計する:
-  ①受信する → ②タンクの中身を確認する → ③迷惑は捨てる / 誤判定は解除する
-売りは「フィルター(消す)」ではなく「タンク(溜めて分離する)」。
+設計原則 (SPEC.md の UIの原則):
+  使う人の流れ ①受信する → ②タンクを確認 → ③迷惑は捨てる / 誤判定は解除する
+  簡単モード(既定) と エキスパートモード。直ちに要らないものはメニューとエキスパート側へ。
+  エラー表示・ログは最初から実装する。複数アカウント対応。
 実行: python spam_tank.py / 無人実行: SpamTank.exe --auto-once
 """
 import datetime
@@ -13,192 +14,227 @@ from tkinter import messagebox, ttk
 
 import os as _os
 import sys as _sys
-# 設定・DB・ログはEXE(またはスクリプト)のあるフォルダに置く。
-# タスクスケジューラ起動時は作業フォルダがSystem32になるため、必ずここへ寄せる
 BASE_DIR = _os.path.dirname(_sys.executable) if getattr(_sys, "frozen", False) else _os.path.dirname(_os.path.abspath(__file__))
 _os.chdir(BASE_DIR)
 
+from accounts_store import credential_file, load_accounts, new_id, save_accounts
 from credential_store import forget_password, load_password, save_password, saved_exists
 from demo_data import DEMO_MESSAGES
 from settings_store import load_settings, save_settings
-from tank_engine import PopConfig, Tank, check_once, judge, run_polling
+from tank_engine import PopConfig, Tank, check_once, judge
 from task_register import register_task, task_exists, unregister_task
+
+STOP_FILE = "STOP_TANK"
+MAX_CYCLES = 100
+MAX_ERRORS = 3
+
+def account_config(a, password):
+    return PopConfig(host=a.get("host", ""), port=int(a.get("port") or 995),
+                     use_ssl=bool(a.get("use_ssl", True)), username=a.get("username", ""),
+                     password=password, delete_from_server=bool(a.get("delete_from_server")))
+
+def load_account_password(a):
+    try:
+        return load_password(file_name=credential_file(a["id"]))
+    except Exception:
+        return ""
 
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("迷惑メールタンク")
-        self.geometry("1020x780")
+        self.geometry("980x640")
         self.tank = Tank()
         self.stop_flag = threading.Event()
         self.worker = None
-        self.last_check = tk.StringVar(value="最終受信: まだ")
+        self.accounts = load_accounts()
+        self.editing_id = None
+        ui = load_settings()
+        self.mode = tk.StringVar(value=ui.get("ui_mode") or "simple")
+        self.interval_min = tk.IntVar(value=int(ui.get("interval_min") or 10))
+        self.status = tk.StringVar(value="「受信する」を押すと、怪しいメールだけがタンクに分かれます。")
         self.tank_count = tk.StringVar(value="")
-        self.status = tk.StringVar(value="「受信する」を押すと、怪しいメールだけがタンクに分かれます。通常メールはそのままメールソフトで受け取れます。")
-        self._build()
+        self.last_check = tk.StringVar(value="最終受信: まだ")
+        self._build_menu()
+        self._build_simple()
+        self._build_expert()
+        self._apply_mode()
+        self._refresh_accounts_ui()
         self.refresh()
 
-    # ---------- 画面構成: 上から使う順番に並べる ----------
-    def _build(self):
-        head = ttk.Frame(self); head.pack(fill="x", padx=10, pady=6)
+    # ---------- メニュー: 直ちに要らないものはここへ ----------
+    def _build_menu(self):
+        menubar = tk.Menu(self)
+        m_mode = tk.Menu(menubar, tearoff=0)
+        m_mode.add_radiobutton(label="簡単モード", variable=self.mode, value="simple", command=self._apply_mode)
+        m_mode.add_radiobutton(label="エキスパートモード", variable=self.mode, value="expert", command=self._apply_mode)
+        menubar.add_cascade(label="表示", menu=m_mode)
+        m_tools = tk.Menu(menubar, tearoff=0)
+        m_tools.add_command(label="ログファイルを開く", command=self.open_log_file)
+        m_tools.add_command(label="デモで試す", command=self.run_demo)
+        m_tools.add_separator()
+        m_tools.add_command(label="バージョン情報", command=lambda: messagebox.showinfo(
+            "迷惑メールタンク", "迷惑メールタンク v0.2\nソース公開: https://github.com/kobefs/spam-tank"))
+        menubar.add_cascade(label="ツール", menu=m_tools)
+        self.config(menu=menubar)
+
+    def _apply_mode(self):
+        if self.mode.get() == "expert":
+            self.simple_frame.pack_forget()
+            self.expert_frame.pack(fill="both", expand=True)
+        else:
+            self.expert_frame.pack_forget()
+            self.simple_frame.pack(fill="both", expand=True)
+        try:
+            save_settings({**load_settings(), "ui_mode": self.mode.get(),
+                           "interval_min": int(self.interval_min.get())})
+        except Exception:
+            pass
+
+    # ---------- 簡単モード: 流れだけ ----------
+    def _build_simple(self):
+        f = ttk.Frame(self)
+        self.simple_frame = f
+        head = ttk.Frame(f); head.pack(fill="x", padx=10, pady=6)
         ttk.Label(head, text="迷惑メールタンク", font=("", 14, "bold")).pack(side="left")
         ttk.Label(head, textvariable=self.tank_count, font=("", 11)).pack(side="left", padx=12)
         ttk.Label(head, textvariable=self.last_check).pack(side="right")
 
-        # ① 受信
-        f1 = ttk.LabelFrame(self, text="① 受信する")
-        f1.pack(fill="x", padx=10, pady=4)
-        row = ttk.Frame(f1); row.pack(fill="x", padx=6, pady=4)
-        ttk.Label(row, text="メールサーバ:").pack(side="left")
-        self.host = tk.StringVar(value="pop.example.co.jp")
-        ttk.Entry(row, textvariable=self.host, width=24).pack(side="left", padx=2)
-        ttk.Label(row, text="ユーザー:").pack(side="left", padx=(8, 0))
-        self.user = tk.StringVar()
-        ttk.Entry(row, textvariable=self.user, width=18).pack(side="left", padx=2)
-        ttk.Label(row, text="パスワード:").pack(side="left", padx=(8, 0))
-        self.pw = tk.StringVar()
-        ttk.Entry(row, textvariable=self.pw, width=16, show="*").pack(side="left", padx=2)
-        big = ttk.Button(row, text="▶ 受信する", command=self.run_once)
-        big.pack(side="left", padx=10)
-        ttk.Button(row, text="デモで試す", command=self.run_demo).pack(side="left")
+        r1 = ttk.LabelFrame(f, text="① 受信する")
+        r1.pack(fill="x", padx=10, pady=4)
+        row = ttk.Frame(r1); row.pack(fill="x", padx=6, pady=6)
+        ttk.Label(row, text="アカウント:").pack(side="left")
+        self.account_choice = tk.StringVar()
+        self.account_combo = ttk.Combobox(row, textvariable=self.account_choice, width=22, state="readonly")
+        self.account_combo.pack(side="left", padx=4)
+        ttk.Button(row, text="▶ 受信する", command=self.run_once).pack(side="left", padx=8)
+        ttk.Button(row, text="自動受信をはじめる", command=self.start_poll).pack(side="left", padx=2)
+        ttk.Button(row, text="とめる", command=self.stop_poll).pack(side="left", padx=2)
+        ttk.Label(row, text="アカウントの追加や細かい設定は「表示 → エキスパートモード」にあります").pack(side="left", padx=10)
 
-        opt = ttk.Frame(f1); opt.pack(fill="x", padx=6, pady=2)
-        self.delete_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(opt, text="受信した迷惑メールはサーバから消して、タンクにだけ残す",
-                        variable=self.delete_var).pack(side="left")
-        self.save_pw_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(opt, text="パスワードを保存(暗号化のみ・平文なし)",
-                        variable=self.save_pw_var).pack(side="left", padx=10)
-        if saved_exists():
-            try:
-                self.pw.set(load_password()); self.save_pw_var.set(True)
-            except Exception:
-                pass
-
-        auto = ttk.Frame(f1); auto.pack(fill="x", padx=6, pady=4)
-        ttk.Label(auto, text="自動受信:").pack(side="left")
-        self.interval_min = tk.IntVar(value=10)
-        ttk.Spinbox(auto, from_=1, to=120, width=4, textvariable=self.interval_min).pack(side="left", padx=2)
-        ttk.Label(auto, text="分ごとに").pack(side="left")
-        ttk.Button(auto, text="自動受信をはじめる", command=self.start_poll).pack(side="left", padx=4)
-        ttk.Button(auto, text="とめる", command=self.stop_poll).pack(side="left")
-        ttk.Label(auto, text="／ PC起動中だけ自動にしたい時は:").pack(side="left", padx=(12, 2))
-        self.schedule = tk.StringVar(value="HOURLY1")
-        ttk.Combobox(auto, textvariable=self.schedule, width=10, state="readonly",
-                     values=["HOURLY1", "HOURLY3", "DAILY9"]).pack(side="left")
-        ttk.Button(auto, text="Windowsタスクに任せる", command=self.register).pack(side="left", padx=4)
-        ttk.Button(auto, text="タスク解除", command=self.unregister).pack(side="left")
-        self.task_status = tk.StringVar(value="")
-        ttk.Label(auto, textvariable=self.task_status).pack(side="left", padx=6)
-        self._refresh_task_status()
-
-        # ② タンク確認 + ③ 処置
-        f2 = ttk.LabelFrame(self, text="② タンクに入ったメールを確認する")
-        f2.pack(fill="both", expand=True, padx=10, pady=4)
-        sbar = ttk.Frame(f2); sbar.pack(fill="x", padx=6, pady=4)
+        r2 = ttk.LabelFrame(f, text="② タンクに入ったメールを確認する")
+        r2.pack(fill="both", expand=True, padx=10, pady=4)
+        sbar = ttk.Frame(r2); sbar.pack(fill="x", padx=6, pady=4)
         ttk.Label(sbar, text="探す:").pack(side="left")
         self.query = tk.StringVar()
-        ttk.Entry(sbar, textvariable=self.query, width=32).pack(side="left", padx=4)
+        ttk.Entry(sbar, textvariable=self.query, width=28).pack(side="left", padx=4)
         ttk.Button(sbar, text="検索", command=self.refresh).pack(side="left", padx=2)
         ttk.Button(sbar, text="全表示", command=self.clear_search).pack(side="left", padx=2)
-        ttk.Label(sbar, text="メールを選ぶと下に中身が出ます。迷惑なら捨てる、違ったら解除、それだけです。").pack(side="left", padx=12)
-
-        paned = ttk.PanedWindow(f2, orient="vertical")
-        paned.pack(fill="both", expand=True, padx=6, pady=2)
+        paned = ttk.PanedWindow(r2, orient="vertical"); paned.pack(fill="both", expand=True, padx=6, pady=2)
         top = ttk.Frame(paned); paned.add(top, weight=3)
         self.tree = ttk.Treeview(top, columns=("score", "sender", "subject", "reasons"),
                                  show="headings", height=8, selectmode="extended")
-        for col, w, label in [("score", 60, "怪しさ"), ("sender", 190, "差出人"),
-                              ("subject", 250, "件名"), ("reasons", 420, "タンクに入った理由")]:
+        for col, w, label in [("score", 60, "怪しさ"), ("sender", 180, "差出人"),
+                              ("subject", 240, "件名"), ("reasons", 400, "タンクに入った理由")]:
             self.tree.heading(col, text=label); self.tree.column(col, width=w)
         self.tree.pack(fill="both", expand=True)
         self.tree.bind("<<TreeviewSelect>>", self.show_detail)
-
         bottom = ttk.Frame(paned); paned.add(bottom, weight=2)
         self.detail_head = tk.StringVar(value="メールを選ぶと、ここに中身を表示します。")
         ttk.Label(bottom, textvariable=self.detail_head, font=("", 10, "bold")).pack(fill="x", padx=4, pady=2)
-        self.detail = tk.Text(bottom, height=7, wrap="word")
+        self.detail = tk.Text(bottom, height=6, wrap="word")
         self.detail.pack(fill="both", expand=True, padx=4)
 
-        f3 = ttk.LabelFrame(self, text="③ 選んだメールをどうする")
-        f3.pack(fill="x", padx=10, pady=4)
-        brow = ttk.Frame(f3); brow.pack(fill="x", padx=6, pady=6)
+        r3 = ttk.LabelFrame(f, text="③ 選んだメールをどうする")
+        r3.pack(fill="x", padx=10, pady=4)
+        brow = ttk.Frame(r3); brow.pack(fill="x", padx=6, pady=6)
         ttk.Button(brow, text="✔ 誤判定を解除する（通常メールに戻す）", command=self.restore).pack(side="left", padx=4)
         ttk.Button(brow, text="🗑 迷惑メールとして捨てる", command=self.discard).pack(side="left", padx=4)
-        ttk.Button(brow, text="15日過ぎた分をまとめて捨てる", command=self.purge).pack(side="left", padx=4)
         ttk.Label(brow, text="何もしなければ15日で自動的に流れます").pack(side="left", padx=8)
+        ttk.Label(f, textvariable=self.status, wraplength=950).pack(fill="x", padx=10, pady=4)
 
-        ttk.Label(self, textvariable=self.status, wraplength=990).pack(fill="x", padx=10, pady=4)
+    # ---------- エキスパートモード: 設定・自動化・ログ ----------
+    def _build_expert(self):
+        f = ttk.Frame(self)
+        self.expert_frame = f
+        nb = ttk.Notebook(f); nb.pack(fill="both", expand=True, padx=8, pady=8)
 
-        # ログ(履歴は消えない。ファイル spam_tank.log にも同じ内容が残る)
-        lf = ttk.LabelFrame(self, text="ログ（何が起きたか、ここに残ります）")
-        lf.pack(fill="both", padx=10, pady=4)
-        lrow = ttk.Frame(lf); lrow.pack(fill="both", expand=True)
-        self.log_text = tk.Text(lrow, height=6, wrap="word", state="disabled")
+        # アカウントタブ
+        tab = ttk.Frame(nb); nb.add(tab, text="アカウント")
+        left = ttk.Frame(tab); left.pack(side="left", fill="y", padx=6, pady=6)
+        self.acc_list = tk.Listbox(left, width=24, height=12)
+        self.acc_list.pack(fill="y")
+        self.acc_list.bind("<<ListboxSelect>>", self._on_account_select)
+        ttk.Button(left, text="＋ 新規アカウント", command=self.new_account).pack(fill="x", pady=4)
+        form = ttk.Frame(tab); form.pack(side="left", fill="both", expand=True, padx=6, pady=6)
+        self.f_name = self._field(form, "名前", 0, "")
+        self.f_host = self._field(form, "メールサーバ", 1, "")
+        self.f_port = self._field(form, "ポート", 2, "995")
+        self.f_user = self._field(form, "ユーザー", 3, "")
+        self.f_pw = self._field(form, "パスワード", 4, "", show="*")
+        self.f_ssl = tk.BooleanVar(value=True)
+        ttk.Checkbutton(form, text="SSLを使う", variable=self.f_ssl).grid(row=5, column=1, sticky="w", pady=2)
+        self.f_del = tk.BooleanVar(value=False)
+        ttk.Checkbutton(form, text="受信した迷惑メールはサーバから消してタンクにだけ残す",
+                        variable=self.f_del).grid(row=6, column=1, sticky="w", pady=2)
+        self.f_savepw = tk.BooleanVar(value=True)
+        ttk.Checkbutton(form, text="パスワードを保存する(暗号化のみ・平文なし)",
+                        variable=self.f_savepw).grid(row=7, column=1, sticky="w", pady=2)
+        btns = ttk.Frame(form); btns.grid(row=8, column=1, sticky="w", pady=8)
+        ttk.Button(btns, text="保存する", command=self.save_account).pack(side="left", padx=4)
+        ttk.Button(btns, text="接続テスト", command=self.test_connection).pack(side="left", padx=4)
+        ttk.Button(btns, text="このアカウントを削除", command=self.delete_account).pack(side="left", padx=4)
+
+        # 自動化タブ
+        tab2 = ttk.Frame(nb); nb.add(tab2, text="自動化")
+        a1 = ttk.Frame(tab2); a1.pack(fill="x", padx=8, pady=8)
+        ttk.Label(a1, text="自動受信の間隔:").pack(side="left")
+        ttk.Spinbox(a1, from_=1, to=120, width=4, textvariable=self.interval_min).pack(side="left", padx=2)
+        ttk.Label(a1, text="分ごと（簡単モードの「自動受信」が使います）").pack(side="left")
+        a2 = ttk.LabelFrame(tab2, text="Windowsタスクに任せる（画面を閉じても定期受信する）")
+        a2.pack(fill="x", padx=8, pady=8)
+        ttk.Label(a2, text="間隔:").pack(side="left", padx=4)
+        self.schedule = tk.StringVar(value="HOURLY1")
+        ttk.Combobox(a2, textvariable=self.schedule, width=10, state="readonly",
+                     values=["HOURLY1", "HOURLY3", "DAILY9"]).pack(side="left", padx=2)
+        ttk.Label(a2, text="HOURLY1=1時間ごと / HOURLY3=3時間ごと / DAILY9=毎日9時").pack(side="left", padx=4)
+        ttk.Button(a2, text="タスクに登録", command=self.register).pack(side="left", padx=4)
+        ttk.Button(a2, text="タスクを解除", command=self.unregister).pack(side="left", padx=2)
+        self.task_status = tk.StringVar(value="")
+        ttk.Label(a2, textvariable=self.task_status).pack(side="left", padx=6)
+        self._refresh_task_status()
+        a3 = ttk.Frame(tab2); a3.pack(fill="x", padx=8, pady=4)
+        ttk.Button(a3, text="15日過ぎた分をまとめて捨てる", command=self.purge).pack(side="left")
+
+        # ログタブ
+        tab3 = ttk.Frame(nb); nb.add(tab3, text="ログ")
+        self.log_text = tk.Text(tab3, height=20, wrap="word", state="disabled")
         self.log_text.tag_config("error", foreground="red")
         self.log_text.tag_config("ok", foreground="green")
-        sb = ttk.Scrollbar(lrow, orient="vertical", command=self.log_text.yview)
-        self.log_text.configure(yscrollcommand=sb.set)
-        self.log_text.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
-        lbtn = ttk.Frame(lf); lbtn.pack(fill="x")
-        ttk.Button(lbtn, text="ログファイルを開く", command=self.open_log_file).pack(side="left", padx=4, pady=2)
-        ttk.Button(lbtn, text="表示をクリア", command=self.clear_log_view).pack(side="left", padx=4, pady=2)
+        self.log_text.pack(fill="both", expand=True, padx=6, pady=6)
+        lb = ttk.Frame(tab3); lb.pack(fill="x")
+        ttk.Button(lb, text="ログファイルを開く", command=self.open_log_file).pack(side="left", padx=4)
+        ttk.Button(lb, text="表示をクリア", command=self.clear_log_view).pack(side="left", padx=4)
         self._load_log_tail()
 
-        s = load_settings()
-        if s.get("host"):
-            self.host.set(s["host"])
-        if s.get("username"):
-            self.user.set(s["username"])
-        if s.get("delete_from_server"):
-            self.delete_var.set(True)
-        if s.get("interval_min"):
-            self.interval_min.set(int(s["interval_min"]))
+    def _field(self, parent, label, row, initial, show=None):
+        ttk.Label(parent, text=label).grid(row=row, column=0, sticky="e", padx=4, pady=2)
+        var = tk.StringVar(value=initial)
+        ttk.Entry(parent, textvariable=var, width=40, show=show or "").grid(row=row, column=1, sticky="w")
+        return var
 
-    # ---------- 設定 ----------
-    def _config(self):
-        try:
-            if self.save_pw_var.get() and self.pw.get():
-                save_password(self.pw.get())
-            elif not self.save_pw_var.get():
-                forget_password()
-        except Exception:
-            pass
-        try:
-            save_settings({"host": self.host.get().strip(), "port": 995, "use_ssl": True,
-                           "username": self.user.get().strip(),
-                           "delete_from_server": self.delete_var.get(),
-                           "interval_min": int(self.interval_min.get())})
-        except Exception:
-            pass
-        return PopConfig(host=self.host.get().strip(), username=self.user.get().strip(),
-                         password=self.pw.get(), delete_from_server=self.delete_var.get(),
-                         interval_sec=max(60, int(self.interval_min.get()) * 60))
-
-    # ---------- ログとエラー表示 ----------
+    # ---------- ログとエラー ----------
     def log(self, s, error=False, ok=False):
-        """すべての出来事はここを通る。画面にもファイルにも残し、上書きで消さない。"""
         line = f"{datetime.datetime.now().strftime('%H:%M:%S')} {s}"
         try:
-            with open("spam_tank.log", "a", encoding="utf-8") as f:
-                f.write(f"{datetime.datetime.now().isoformat(timespec='seconds')} {s}\n")
+            with open("spam_tank.log", "a", encoding="utf-8") as fx:
+                fx.write(f"{datetime.datetime.now().isoformat(timespec='seconds')} {s}\n")
         except Exception:
             pass
         def append():
-            self.log_text.configure(state="normal")
-            tag = "error" if error else ("ok" if ok else "")
-            self.log_text.insert("end", line + "\n", tag)
-            self.log_text.see("end")
-            self.log_text.configure(state="disabled")
+            if hasattr(self, "log_text"):
+                self.log_text.configure(state="normal")
+                tag = "error" if error else ("ok" if ok else "")
+                self.log_text.insert("end", line + "\n", tag)
+                self.log_text.see("end")
+                self.log_text.configure(state="disabled")
             self.status.set(s)
         self.after(0, append)
 
     def _load_log_tail(self):
-        """起動時に前回のログ末尾を読み、続きが見えるようにする。"""
         try:
-            with open("spam_tank.log", encoding="utf-8") as f:
-                lines = f.readlines()[-30:]
+            with open("spam_tank.log", encoding="utf-8") as fx:
+                lines = fx.readlines()[-30:]
         except Exception:
             return
         self.log_text.configure(state="normal")
@@ -219,17 +255,125 @@ class App(tk.Tk):
         self.log_text.delete("1.0", "end")
         self.log_text.configure(state="disabled")
 
-    def _done_check(self, processed, tanked):
-        now = datetime.datetime.now().strftime("%H:%M")
-        self.last_check.set(f"最終受信: {now}")
-        if tanked:
-            msg = f"受信しました。{processed}件のうち{tanked}件がタンクに入りました。下の②で確認してください。"
+    def _error_hint(self, e):
+        s = str(e).lower()
+        if "err" in s and ("auth" in s or "login" in s or "password" in s):
+            return "ログインに失敗しました。ユーザー名とパスワードを確認してください。"
+        if "getaddrinfo" in s or "11001" in s:
+            return "サーバが見つかりません。メールサーバ名を確認してください。"
+        if "timed out" in s or "timeout" in s or "10060" in s:
+            return "サーバに繋がりませんでした。ネット接続とサーバ名を確認してください。"
+        if "ssl" in s or "certificate" in s:
+            return "暗号化(SSL)の接続で失敗しました。サーバの設定を確認してください。"
+        return "受信できませんでした。設定を確認してください。"
+
+    # ---------- アカウント管理 ----------
+    def _refresh_accounts_ui(self):
+        names = [a.get("name") or a.get("username") or "?" for a in self.accounts]
+        self.account_combo["values"] = ["全部のアカウント"] + names if len(names) > 1 else names
+        if names and self.account_choice.get() not in (["全部のアカウント"] + names):
+            self.account_choice.set(names[0])
+        self.acc_list.delete(0, "end")
+        for n in names:
+            self.acc_list.insert("end", n)
+
+    def _selected_accounts(self):
+        choice = self.account_choice.get()
+        if choice == "全部のアカウント":
+            return list(self.accounts)
+        for a in self.accounts:
+            if (a.get("name") or a.get("username")) == choice:
+                return [a]
+        return list(self.accounts)
+
+    def new_account(self):
+        self.editing_id = None
+        self.acc_list.selection_clear(0, "end")
+        for v, val in [(self.f_name, ""), (self.f_host, ""), (self.f_port, "995"),
+                       (self.f_user, ""), (self.f_pw, "")]:
+            v.set(val)
+        self.f_ssl.set(True); self.f_del.set(False); self.f_savepw.set(True)
+
+    def _on_account_select(self, _e=None):
+        sel = self.acc_list.curselection()
+        if not sel:
+            return
+        a = self.accounts[sel[0]]
+        self.editing_id = a["id"]
+        self.f_name.set(a.get("name", "")); self.f_host.set(a.get("host", ""))
+        self.f_port.set(str(a.get("port") or 995)); self.f_user.set(a.get("username", ""))
+        self.f_ssl.set(bool(a.get("use_ssl", True))); self.f_del.set(bool(a.get("delete_from_server")))
+        cf = credential_file(a["id"])
+        self.f_savepw.set(saved_exists(file_name=cf))
+        self.f_pw.set(load_password(file_name=cf) if saved_exists(file_name=cf) else "")
+
+    def _form_account(self):
+        try:
+            port = int(self.f_port.get())
+        except Exception:
+            port = 995
+        return {"id": self.editing_id or new_id(), "name": self.f_name.get().strip(),
+                "host": self.f_host.get().strip(), "port": port, "use_ssl": self.f_ssl.get(),
+                "username": self.f_user.get().strip(), "delete_from_server": self.f_del.get()}
+
+    def save_account(self):
+        a = self._form_account()
+        if not a["host"] or not a["username"]:
+            messagebox.showinfo("アカウント", "メールサーバとユーザーを入れてください。")
+            return
+        if self.editing_id:
+            self.accounts = [a if x["id"] == a["id"] else x for x in self.accounts]
         else:
-            msg = f"受信しました。{processed}件すべて通常メールでした。タンクには何も入っていません。"
-        self.log(msg, ok=True)
-        self.refresh()
+            self.accounts.append(a)
+            self.editing_id = a["id"]
+        save_accounts(self.accounts)
+        cf = credential_file(a["id"])
+        try:
+            if self.f_savepw.get() and self.f_pw.get():
+                save_password(self.f_pw.get(), file_name=cf)
+            elif not self.f_savepw.get():
+                forget_password(file_name=cf)
+        except Exception as e:
+            self.log(f"パスワード保存に失敗: {e}", error=True)
+        self.log(f"アカウント「{a['name'] or a['username']}」を保存しました。", ok=True)
+        self._refresh_accounts_ui()
+
+    def delete_account(self):
+        if not self.editing_id:
+            messagebox.showinfo("アカウント", "まず左の一覧でアカウントを選んでください。")
+            return
+        if not messagebox.askyesno("削除", "このアカウント設定を削除しますか？（タンクの中身は消えません）"):
+            return
+        forget_password(file_name=credential_file(self.editing_id))
+        self.accounts = [x for x in self.accounts if x["id"] != self.editing_id]
+        save_accounts(self.accounts)
+        self.new_account()
+        self._refresh_accounts_ui()
+        self.log("アカウントを削除しました。", ok=True)
+
+    def test_connection(self):
+        import poplib
+        a = self._form_account()
+        try:
+            cls = poplib.POP3_SSL if a["use_ssl"] else poplib.POP3
+            conn = cls(a["host"], a["port"], timeout=15)
+            try:
+                conn.user(a["username"]); conn.pass_(self.f_pw.get())
+                n, _size = conn.stat()
+                messagebox.showinfo("接続テスト", f"接続できました。サーバに {n} 件のメールがあります。")
+                self.log(f"接続テスト成功: {a['host']} に {n} 件", ok=True)
+            finally:
+                try: conn.quit()
+                except Exception: pass
+        except Exception as e:
+            hint = self._error_hint(e)
+            self.log(f"接続テスト失敗: {hint}（詳細: {e}）", error=True)
+            messagebox.showerror("接続テスト", f"{hint}\n\n詳細: {e}")
 
     # ---------- ① 受信 ----------
+    def _configs(self):
+        return [(a, account_config(a, load_account_password(a))) for a in self._selected_accounts()]
+
     def run_demo(self):
         n = 0
         for i, raw in enumerate(DEMO_MESSAGES):
@@ -238,51 +382,81 @@ class App(tk.Tk):
                 self.tank.add(f"demo-{i}", raw, v); n += 1
         self._done_check(len(DEMO_MESSAGES), n)
 
-    def _error_hint(self, e):
-        s = str(e).lower()
-        if "err" in s and ("auth" in s or "login" in s or "password" in s):
-            return "ログインに失敗しました。ユーザー名とパスワードを確認してください。"
-        if "getaddrinfo" in s or "name or service" in s or "11001" in s:
-            return "サーバが見つかりません。メールサーバ名を確認してください。"
-        if "timed out" in s or "timeout" in s or "10060" in s:
-            return "サーバに繋がりませんでした。ネット接続とサーバ名を確認してください。"
-        if "ssl" in s or "certificate" in s:
-            return "暗号化(SSL)の接続で失敗しました。サーバの設定を確認してください。"
-        return "受信できませんでした。設定を確認してください。"
+    def _done_check(self, processed, tanked):
+        self.last_check.set(f"最終受信: {datetime.datetime.now().strftime('%H:%M')}")
+        if tanked:
+            msg = f"受信しました。{processed}件のうち{tanked}件がタンクに入りました。②で確認してください。"
+        else:
+            msg = f"受信しました。{processed}件すべて通常メールでした。タンクには何も入っていません。"
+        self.log(msg, ok=True)
+        self.refresh()
 
     def run_once(self):
-        self.status.set("受信中です…")
+        cfgs = self._configs()
+        if not cfgs:
+            messagebox.showinfo("受信", "アカウントがありません。表示 → エキスパートモード → アカウント で追加してください。")
+            return
         self.log("受信をはじめます")
         def job():
-            try:
-                p, t = check_once(self._config(), self.tank, self.log)
-                self.after(0, lambda: self._done_check(p, t))
-            except Exception as e:
-                hint = self._error_hint(e)
-                self.log(f"エラー: {hint}（詳細: {e}）", error=True)
-                self.after(0, lambda: messagebox.showerror("受信エラー", f"{hint}\n\n詳細: {e}"))
+            total_p = total_t = 0
+            failed = False
+            for a, cfg in cfgs:
+                try:
+                    p, t = check_once(cfg, self.tank, self.log)
+                    total_p += p; total_t += t
+                except Exception as e:
+                    failed = True
+                    hint = self._error_hint(e)
+                    self.log(f"エラー[{a.get('name') or a.get('username')}]: {hint}（詳細: {e}）", error=True)
+            self.after(0, lambda: self._done_check(total_p, total_t))
+            if failed:
+                self.after(0, lambda: messagebox.showerror("受信エラー", "一部のアカウントで受信できませんでした。ログタブで詳細を確認してください。"))
         threading.Thread(target=job, daemon=True).start()
 
     def start_poll(self):
         if self.worker and self.worker.is_alive():
             self.status.set("自動受信はすでに動いています。")
             return
+        cfgs = self._configs()
+        if not cfgs:
+            messagebox.showinfo("自動受信", "アカウントがありません。エキスパートモードで追加してください。")
+            return
         self.stop_flag.clear()
         def job():
-            run_polling(self._config(), self.tank, self.log, should_stop=self.stop_flag.is_set)
-            self.after(0, self.refresh)
+            errors = 0
+            interval = max(60, int(self.interval_min.get()) * 60)
+            for cycle in range(1, MAX_CYCLES + 1):
+                if self.stop_flag.is_set() or _os.path.exists(STOP_FILE):
+                    self.log("自動受信を停止しました。", ok=True); return
+                try:
+                    for _a, cfg in cfgs:
+                        check_once(cfg, self.tank, self.log)
+                    errors = 0
+                    self.after(0, self.refresh)
+                except Exception as e:
+                    errors += 1
+                    self.log(f"自動受信エラー({errors}/{MAX_ERRORS}): {e}", error=True)
+                    if errors >= MAX_ERRORS:
+                        self.log("連続エラーのため自動受信を停止しました。", error=True); return
+                waited = 0
+                while waited < interval:
+                    if self.stop_flag.is_set() or _os.path.exists(STOP_FILE):
+                        self.log("自動受信を停止しました。", ok=True); return
+                    threading.Event().wait(1); waited += 1
+            self.log("最大回数に達したため自動受信を停止しました。")
         self.worker = threading.Thread(target=job, daemon=True); self.worker.start()
-        self.log(f"自動受信をはじめました（{self.interval_min.get()}分ごと）。「とめる」か STOP_TANK ファイルで止まります。連続エラー3回・最大100回でも自動停止します。", ok=True)
+        self.log(f"自動受信をはじめました（{self.interval_min.get()}分ごと）。", ok=True)
 
     def stop_poll(self):
         self.stop_flag.set(); self.log("自動受信をとめます。")
 
+    # ---------- 自動化 ----------
     def register(self):
-        self._config()
+        save_settings({**load_settings(), "interval_min": int(self.interval_min.get())})
         try:
             register_task(self.schedule.get())
             label = {"HOURLY1": "1時間ごと", "HOURLY3": "3時間ごと", "DAILY9": "毎日9時"}[self.schedule.get()]
-            self.log(f"Windowsタスクに任せました（{label}に1回だけ受信して終了します。この画面を閉じても大丈夫です）。", ok=True)
+            self.log(f"Windowsタスクに任せました（{label}に全アカウントを1回受信して終了します）。", ok=True)
         except Exception as e:
             self.log(f"タスク登録に失敗: {e}", error=True)
         self._refresh_task_status()
@@ -301,7 +475,7 @@ class App(tk.Tk):
         except Exception:
             self.task_status.set("")
 
-    # ---------- ② 確認 ----------
+    # ---------- ② 確認 / ③ 処置 ----------
     def show_detail(self, _event=None):
         sel = self.tree.selection()
         if not sel:
@@ -309,7 +483,7 @@ class App(tk.Tk):
         d = self.tank.detail(int(sel[0]))
         if not d:
             return
-        self.detail_head.set(f"{d['subject']} ｜ {d['sender']} ｜ {d['date']} ｜ タンクに入った理由: {d['reasons']}")
+        self.detail_head.set(f"{d['subject']} ｜ {d['sender']} ｜ {d['date']} ｜ 理由: {d['reasons']}")
         self.detail.delete("1.0", "end")
         self.detail.insert("1.0", d["body"][:4000])
 
@@ -325,10 +499,10 @@ class App(tk.Tk):
             tid, subject, sender, score, reasons, _ = row
             self.tree.insert("", "end", iid=str(tid), values=(score, sender, subject, reasons))
         self.tank_count.set(f"タンクの中: {self.tank.count()}件")
-        self.detail_head.set("メールを選ぶと、ここに中身を表示します。")
-        self.detail.delete("1.0", "end")
+        if hasattr(self, "detail_head"):
+            self.detail_head.set("メールを選ぶと、ここに中身を表示します。")
+            self.detail.delete("1.0", "end")
 
-    # ---------- ③ 処置 ----------
     def _selected(self, action_name):
         sel = self.tree.selection()
         if not sel:
@@ -345,7 +519,7 @@ class App(tk.Tk):
             p = self.tank.restore_to_eml(tid)
             if p:
                 paths.append(p)
-        self.log("誤判定を解除しました。メールソフトへ取り込める形(.eml)で書き出したので、取り込めば元通り読めます: " + ", ".join(paths), ok=True)
+        self.log("誤判定を解除しました。.emlで書き出したのでメールソフトへ取り込めます: " + ", ".join(paths), ok=True)
         self.refresh()
 
     def discard(self):
@@ -364,36 +538,31 @@ class App(tk.Tk):
         self.refresh()
 
 def auto_once():
-    """タスクスケジューラから呼ばれる無人モード: 1回チェックして必ず終了する。
-    設定は spam_tank_config.json、パスワードはDPAPI保存分のみを使う。結果はログへ。"""
+    """タスクから呼ばれる無人モード: 全アカウントを1回受信して必ず終了する。"""
     def log(s):
         line = f"{datetime.datetime.now().isoformat(timespec='seconds')} {s}"
         try:
-            with open("spam_tank.log", "a", encoding="utf-8") as f:
-                f.write(line + "\n")
+            with open("spam_tank.log", "a", encoding="utf-8") as fx:
+                fx.write(line + "\n")
         except Exception:
             pass
         print(line)
-    s = load_settings()
-    if not s.get("host") or not s.get("username"):
-        log("auto-once: 設定が未保存のため何もせず終了")
+    accounts = load_accounts()
+    if not accounts:
+        log("auto-once: アカウント未登録のため何もせず終了")
         return 2
-    try:
-        pw = load_password()
-    except Exception:
-        pw = ""
-    cfg = PopConfig(host=s["host"], port=int(s.get("port") or 995),
-                    use_ssl=bool(s.get("use_ssl", True)), username=s["username"],
-                    password=pw, delete_from_server=bool(s.get("delete_from_server")))
     tank = Tank()
     tank.purge_expired()
-    try:
-        p, t = check_once(cfg, tank, log)
-        log(f"auto-once完了: 処理{p}件 / タンク{t}件")
-        return 0
-    except Exception as e:
-        log(f"auto-onceエラー: {e}")
-        return 1
+    rc = 0
+    for a in accounts:
+        cfg = account_config(a, load_account_password(a))
+        try:
+            p, t = check_once(cfg, tank, log)
+            log(f"auto-once[{a.get('name') or a.get('username')}]: 処理{p}件 / タンク{t}件")
+        except Exception as e:
+            log(f"auto-onceエラー[{a.get('name') or a.get('username')}]: {e}")
+            rc = 1
+    return rc
 
 if __name__ == "__main__":
     import sys

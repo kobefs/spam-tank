@@ -33,23 +33,23 @@ def _dpapi(data: bytes, protect: bool) -> bytes:
     finally:
         ctypes.windll.kernel32.LocalFree(blob_out.pbData)
 
-def save_password(password: str, folder="."):
+def save_password(password: str, folder=".", file_name=None):
     blob = _dpapi(password.encode("utf-8"), protect=True)
-    with open(os.path.join(folder, _FILE), "w", encoding="utf-8") as f:
+    with open(os.path.join(folder, file_name or _FILE), "w", encoding="utf-8") as f:
         json.dump({"dpapi": base64.b64encode(blob).decode()}, f)
 
-def load_password(folder="."):
-    path = os.path.join(folder, _FILE)
+def load_password(folder=".", file_name=None):
+    path = os.path.join(folder, file_name or _FILE)
     if not os.path.exists(path):
         return ""
     with open(path, encoding="utf-8") as f:
         blob = base64.b64decode(json.load(f)["dpapi"])
     return _dpapi(blob, protect=False).decode("utf-8")
 
-def forget_password(folder="."):
-    path = os.path.join(folder, _FILE)
+def forget_password(folder=".", file_name=None):
+    path = os.path.join(folder, file_name or _FILE)
     if os.path.exists(path):
         os.remove(path)
 
-def saved_exists(folder="."):
-    return os.path.exists(os.path.join(folder, _FILE))
+def saved_exists(folder=".", file_name=None):
+    return os.path.exists(os.path.join(folder, file_name or _FILE))
