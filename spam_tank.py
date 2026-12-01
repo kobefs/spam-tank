@@ -48,20 +48,22 @@ class App(tk.Tk):
         self.stop_flag = threading.Event()
         self.worker = None
         self.accounts = load_accounts()
+        self.session_passwords = {}
         self.editing_id = None
         ui = load_settings()
         self.mode = tk.StringVar(value=ui.get("ui_mode") or "simple")
         self.interval_min = tk.IntVar(value=int(ui.get("interval_min") or 10))
         self.status = tk.StringVar(value="「受信する」を押すと、怪しいメールだけがタンクに分かれます。")
         self.tank_count = tk.StringVar(value="")
-        self.last_check = tk.StringVar(value="最終受信: まだ")
-        self.recv_stats = tk.StringVar(value="")
+        self.last_check = tk.StringVar(value=ui.get("last_check") or "最終受信: まだ")
+        self.recv_stats = tk.StringVar(value=ui.get("recv_stats") or "")
         self._build_menu()
         self._build_simple()
         self._build_expert()
         self._apply_mode()
         self._refresh_accounts_ui()
         self.refresh()
+        self.after(60_000, self._purge_timer)
 
     # ---------- メニュー: 直ちに要らないものはここへ ----------
     def _build_menu(self):
@@ -112,7 +114,8 @@ class App(tk.Tk):
             row=4, column=1, sticky="w", pady=6)
         ttk.Label(sf, text="まず実際に受信できるか試します。成功した時だけ登録されるので、間違えたまま登録されません").grid(
             row=6, column=1, sticky="w", pady=2)
-        ttk.Label(sf, text="パスワードは暗号化して保存します（平文では残しません）").grid(
+        self.s_savepw = tk.BooleanVar(value=False)
+        ttk.Checkbutton(sf, text="パスワードを保存する（暗号化・既定は保存しない）", variable=self.s_savepw).grid(
             row=5, column=1, sticky="w", pady=2)
 
         r1 = ttk.LabelFrame(f, text="① 受信する")
@@ -130,6 +133,7 @@ class App(tk.Tk):
         ttk.Label(row, text="アカウントの追加は「表示 → エキスパートモード」にあります").pack(side="left", padx=10)
 
         r2 = ttk.LabelFrame(f, text="② タンクに入ったメールを確認する")
+        self.r2_frame = r2
         r2.pack(fill="both", expand=True, padx=10, pady=4)
         sbar = ttk.Frame(r2); sbar.pack(fill="x", padx=6, pady=4)
         ttk.Label(sbar, text="探す:").pack(side="left")
@@ -138,6 +142,7 @@ class App(tk.Tk):
         ttk.Button(sbar, text="検索", command=self.refresh).pack(side="left", padx=2)
         ttk.Button(sbar, text="全表示", command=self.clear_search).pack(side="left", padx=2)
         paned = ttk.PanedWindow(r2, orient="vertical"); paned.pack(fill="both", expand=True, padx=6, pady=2)
+        self.mail_paned = paned
         top = ttk.Frame(paned); paned.add(top, weight=3)
         self.tree = ttk.Treeview(top, columns=("date", "score", "sender", "subject", "reasons"),
                                  show="headings", height=8, selectmode="extended")
@@ -155,12 +160,12 @@ class App(tk.Tk):
         self.detail.pack(fill="both", expand=True, padx=4)
 
         r3 = ttk.LabelFrame(f, text="③ 選んだメールをどうする")
-        r3.pack(fill="x", padx=10, pady=4)
+        r3.pack(side="bottom", fill="x", padx=10, pady=4, before=r2)
         brow = ttk.Frame(r3); brow.pack(fill="x", padx=6, pady=6)
         ttk.Button(brow, text="✔ 誤判定を解除する（通常メールに戻す）", command=self.restore).pack(side="left", padx=4)
         ttk.Button(brow, text="🗑 迷惑メールとして捨てる", command=self.discard).pack(side="left", padx=4)
         ttk.Label(brow, text="何もしなければ15日で自動的に流れます").pack(side="left", padx=8)
-        ttk.Label(f, textvariable=self.status, wraplength=950).pack(fill="x", padx=10, pady=4)
+        ttk.Label(f, textvariable=self.status, wraplength=950).pack(side="bottom", fill="x", padx=10, pady=4, before=r3)
 
     # ---------- エキスパートモード: 設定・自動化・ログ ----------
     def _build_expert(self):
@@ -176,29 +181,21 @@ class App(tk.Tk):
         self.acc_list.bind("<<ListboxSelect>>", self._on_account_select)
         ttk.Button(left, text="＋ 新規アカウント", command=self.new_account).pack(fill="x", pady=4)
         form = ttk.Frame(tab); form.pack(side="left", fill="both", expand=True, padx=6, pady=6)
-        self.f_name = self._field(form, "名前", 0, "")
-        self.f_host = self._field(form, "メールサーバ", 1, "")
-        self.f_port = self._field(form, "POP3Sポート", 2, "995")
-        self.f_user = self._field(form, "メールアドレス（ユーザー）", 3, "")
-        # パスワード: 既定はマスク。目のマークで表示/非表示を切り替える
-        ttk.Label(form, text="パスワード").grid(row=4, column=0, sticky="e", padx=4, pady=2)
-        self.f_pw = tk.StringVar()
-        self.pw_entry = ttk.Entry(form, textvariable=self.f_pw, width=40, show="*")
-        self.pw_entry.grid(row=4, column=1, sticky="w")
-        self.pw_shown = tk.BooleanVar(value=False)
-        ttk.Checkbutton(form, text="👁 見せる", variable=self.pw_shown,
-                        command=self._toggle_pw).grid(row=4, column=2, sticky="w", padx=4)
+        fields = self._account_fields(form)
+        self.f_host, self.f_user = fields["host"], fields["addr"]
+        self.f_pw, self.f_port = fields["pw"], fields["port"]
+        self.pw_entry, self.pw_shown = fields["entry"], fields["shown"]
+        self.f_name = self._field(form, "名前（任意）", 4, "")
         self.f_ssl = tk.BooleanVar(value=True)
         ttk.Checkbutton(form, text="SSLを使う", variable=self.f_ssl).grid(row=5, column=1, sticky="w", pady=2)
         self.f_del = tk.BooleanVar(value=False)
         ttk.Checkbutton(form, text="受信した迷惑メールはサーバから消してタンクにだけ残す",
                         variable=self.f_del).grid(row=6, column=1, sticky="w", pady=2)
-        self.f_savepw = tk.BooleanVar(value=True)
+        self.f_savepw = tk.BooleanVar(value=False)
         ttk.Checkbutton(form, text="パスワードを保存する(暗号化のみ・平文なし)",
                         variable=self.f_savepw).grid(row=7, column=1, sticky="w", pady=2)
         btns = ttk.Frame(form); btns.grid(row=8, column=1, sticky="w", pady=8)
         ttk.Button(btns, text="受信テストして保存する", command=self.test_and_save_account).pack(side="left", padx=4)
-        ttk.Button(btns, text="テストなしで保存", command=self.save_account).pack(side="left", padx=4)
         ttk.Button(btns, text="接続テスト", command=self.test_connection).pack(side="left", padx=4)
         ttk.Button(btns, text="このアカウントを削除", command=self.delete_account).pack(side="left", padx=4)
 
@@ -245,8 +242,10 @@ class App(tk.Tk):
         ttk.Label(parent, text="パスワード").grid(row=2, column=0, sticky="e", padx=4, pady=2)
         v["pw"] = tk.StringVar(value=pw)
         entry = ttk.Entry(parent, textvariable=v["pw"], width=36, show="*")
+        v["entry"] = entry
         entry.grid(row=2, column=1, sticky="w")
         shown = tk.BooleanVar(value=False)
+        v["shown"] = shown
         ttk.Checkbutton(parent, text="👁 見せる", variable=shown,
                         command=lambda: entry.configure(show="" if shown.get() else "*")).grid(
             row=2, column=2, sticky="w", padx=4)
@@ -288,7 +287,10 @@ class App(tk.Tk):
             pw0 = load_password(file_name=credential_file(a["id"])) if saved_exists(file_name=credential_file(a["id"])) else ""
         except Exception:
             pw0 = ""
+        pw0 = self.session_passwords.get(a["id"], pw0)
         v = self._account_fields(dlg, a.get("host", ""), a.get("username", ""), pw0, int(a.get("port", 995)))
+        remember = tk.BooleanVar(value=saved_exists(file_name=credential_file(a["id"])))
+        ttk.Checkbutton(dlg, text="パスワードを保存する（暗号化）", variable=remember).grid(row=6, column=1, sticky="w")
         st = tk.StringVar(value="")
         ttk.Label(dlg, textvariable=st, foreground="#c62828").grid(row=4, column=1, sticky="w", padx=6)
         def test_and_save():
@@ -307,8 +309,12 @@ class App(tk.Tk):
                 return
             self.accounts = [na if x["id"] == na["id"] else x for x in self.accounts]
             save_accounts(self.accounts)
+            self.session_passwords[na["id"]] = v["pw"].get()
             try:
-                save_password(v["pw"].get(), file_name=credential_file(na["id"]))
+                if remember.get():
+                    save_password(v["pw"].get(), file_name=credential_file(na["id"]))
+                else:
+                    forget_password(file_name=credential_file(na["id"]))
             except Exception as e2:
                 self.log(f"パスワード保存に失敗: {e2}", error=True)
             self.log(f"設定を直しました（受信テスト成功）: {na['username']}", ok=True)
@@ -317,6 +323,8 @@ class App(tk.Tk):
             dlg.destroy()
             if on_success:
                 on_success()
+            else:
+                self.run_once()
         ttk.Button(dlg, text="▶ 受信テストして保存する", command=test_and_save).grid(
             row=5, column=1, sticky="w", padx=6, pady=8)
         ttk.Button(dlg, text="やめる", command=dlg.destroy).grid(row=5, column=2, padx=2)
@@ -336,6 +344,7 @@ class App(tk.Tk):
         a = {"id": new_id(), "name": addr, "host": host, "port": port,
              "use_ssl": port != 110, "username": addr, "delete_from_server": False}
         cfg = account_config(a, self.s_pw.get())
+        remember = self.s_savepw.get()
         self.status.set("受信テスト中です…")
         def job():
             try:
@@ -343,20 +352,22 @@ class App(tk.Tk):
             except Exception as e:
                 hint = self._error_hint(e)
                 self.log(f"受信テスト失敗: {hint}（詳細: {e}）登録はしていません。", error=True)
-                self.after(0, lambda: messagebox.showerror(
-                    "受信テスト失敗", f"{hint}\n\n登録はしていません。入力を直して、もう一度試してください。\n\n詳細: {e}"))
                 return
             # 成功した時だけ登録する
-            self.accounts.append(a)
-            save_accounts(self.accounts)
-            try:
-                save_password(self.s_pw.get(), file_name=credential_file(a["id"]))
-            except Exception as e2:
-                self.log(f"パスワード保存に失敗: {e2}", error=True)
-            self.log(f"受信テスト成功。アカウント「{addr}」を登録しました。", ok=True)
-            self.after(0, lambda: (self._refresh_accounts_ui(),
-                                   self.account_choice.set(addr),
-                                   self._done_check(p, t)))
+            def complete():
+                self.accounts.append(a)
+                save_accounts(self.accounts)
+                self.session_passwords[a["id"]] = cfg.password
+                if remember:
+                    try:
+                        save_password(cfg.password, file_name=credential_file(a["id"]))
+                    except Exception as e2:
+                        self.log(f"パスワード保存に失敗: {e2}", error=True)
+                self.s_pw.set("")
+                self._refresh_accounts_ui()
+                self.account_choice.set(addr)
+                self._done_check(p, t)
+            self.after(0, complete)
         threading.Thread(target=job, daemon=True).start()
 
     def _field(self, parent, label, row, initial, show=None):
@@ -425,9 +436,9 @@ class App(tk.Tk):
         if hasattr(self, "setup_frame"):
             if self.accounts:
                 self.setup_frame.pack_forget()
-                self.r1_frame.pack(fill="x", padx=10, pady=4)
+                self.r1_frame.pack(fill="x", padx=10, pady=4, before=self.r2_frame)
             else:
-                self.setup_frame.pack(fill="x", padx=10, pady=4)
+                self.setup_frame.pack(fill="x", padx=10, pady=4, before=self.r2_frame)
                 self.r1_frame.pack_forget()
         names = [a.get("name") or a.get("username") or "?" for a in self.accounts]
         self.account_combo["values"] = ["全部のアカウント"] + names if len(names) > 1 else names
@@ -452,7 +463,7 @@ class App(tk.Tk):
         for v, val in [(self.f_name, ""), (self.f_host, ""), (self.f_port, "995"),
                        (self.f_user, ""), (self.f_pw, "")]:
             v.set(val)
-        self.f_ssl.set(True); self.f_del.set(False); self.f_savepw.set(True)
+        self.f_ssl.set(True); self.f_del.set(False); self.f_savepw.set(False)
 
     def _on_account_select(self, _e=None):
         sel = self.acc_list.curselection()
@@ -465,7 +476,7 @@ class App(tk.Tk):
         self.f_ssl.set(bool(a.get("use_ssl", True))); self.f_del.set(bool(a.get("delete_from_server")))
         cf = credential_file(a["id"])
         self.f_savepw.set(saved_exists(file_name=cf))
-        self.f_pw.set(load_password(file_name=cf) if saved_exists(file_name=cf) else "")
+        self.f_pw.set(self.session_passwords.get(a["id"], load_account_password(a)))
         self.pw_shown.set(False); self._toggle_pw()  # アカウントを切り替えたら必ずマスクに戻す
 
     def _form_account(self):
@@ -488,6 +499,7 @@ class App(tk.Tk):
             self.accounts.append(a)
             self.editing_id = a["id"]
         save_accounts(self.accounts)
+        self.session_passwords[a["id"]] = self.f_pw.get()
         cf = credential_file(a["id"])
         try:
             if self.f_savepw.get() and self.f_pw.get():
@@ -557,7 +569,7 @@ class App(tk.Tk):
 
     # ---------- ① 受信 ----------
     def _configs(self):
-        return [(a, account_config(a, load_account_password(a))) for a in self._selected_accounts()]
+        return [(a, account_config(a, self.session_passwords.get(a["id"], load_account_password(a)))) for a in self._selected_accounts()]
 
     def run_demo(self):
         n = 0
@@ -570,10 +582,11 @@ class App(tk.Tk):
     def _done_check(self, processed, tanked):
         self.last_check.set(f"最終受信: {datetime.datetime.now().strftime('%Y/%m/%d %H:%M')}")
         self.recv_stats.set(f"今回の受信: {processed}件（タンクへ {tanked}件）")
+        save_settings({**load_settings(), "last_check": self.last_check.get(), "recv_stats": self.recv_stats.get()})
         if tanked:
             msg = f"受信しました。{processed}件のうち{tanked}件がタンクに入りました。②で確認してください。"
         else:
-            msg = f"受信しました。{processed}件すべて通常メールでした。タンクには何も入っていません。"
+            msg = f"受信しました。処理{processed}件、今回タンクに入ったメールは0件です。"
         self.log(msg, ok=True)
         self.refresh()
 
@@ -612,7 +625,10 @@ class App(tk.Tk):
                         failed_acc[0] = a
                     hint = self._error_hint(e)
                     self.log(f"エラー[{a.get('name') or a.get('username')}]: {hint}（詳細: {e}）", error=True)
-            self.after(0, lambda: self._done_check(total_p, total_t))
+            if not failed:
+                self.after(0, lambda: self._done_check(total_p, total_t))
+            else:
+                self.after(0, self.refresh)
             if failed:
                 self.after(0, lambda: self._offer_fix(failed_acc[0]))
         threading.Thread(target=job, daemon=True).start()
@@ -626,20 +642,27 @@ class App(tk.Tk):
             messagebox.showinfo("自動受信", "アカウントがありません。エキスパートモードで追加してください。")
             return
         self.stop_flag.clear()
+        try:
+            interval = max(60, int(self.interval_min.get()) * 60)
+        except (ValueError, tk.TclError):
+            self.status.set("自動受信の間隔は1分以上の整数で指定してください。")
+            return
         def job():
             errors = 0
-            interval = max(60, int(self.interval_min.get()) * 60)
             for cycle in range(1, MAX_CYCLES + 1):
                 if self.stop_flag.is_set() or _os.path.exists(STOP_FILE):
                     self.log("自動受信を停止しました。", ok=True); return
                 try:
+                    total_p = total_t = 0
                     for _a, cfg in cfgs:
-                        check_once(cfg, self.tank, self.log)
+                        p, t = check_once(cfg, self.tank, self.log)
+                        total_p += p; total_t += t
                     errors = 0
-                    self.after(0, self.refresh)
+                    self.after(0, lambda p=total_p, t=total_t: self._done_check(p, t))
                 except Exception as e:
                     errors += 1
                     self.log(f"自動受信エラー({errors}/{MAX_ERRORS}): {e}", error=True)
+                    self.after(0, lambda a=_a: self._offer_fix(a))
                     if errors >= MAX_ERRORS:
                         self.log("連続エラーのため自動受信を停止しました。", error=True); return
                 waited = 0
@@ -695,6 +718,7 @@ class App(tk.Tk):
         self.query.set(""); self.refresh()
 
     def refresh(self):
+        self.tank.purge_expired()
         for item in self.tree.get_children():
             self.tree.delete(item)
         q = self.query.get().strip() if hasattr(self, "query") else ""
@@ -708,10 +732,15 @@ class App(tk.Tk):
         if rows:
             self.empty_label.pack_forget()
         else:
-            self.empty_label.pack(pady=6)
+            self.empty_label.configure(text="検索に一致するメールはありません。" if q else "タンクは空です。①で受信すると、怪しいメールがここに入ります。")
+            self.empty_label.pack(pady=6, before=self.mail_paned)
         if hasattr(self, "detail_head"):
             self.detail_head.set("メールを選ぶと、ここに中身を表示します。")
             self.detail.delete("1.0", "end")
+
+    def _purge_timer(self):
+        self.refresh()
+        self.after(60_000, self._purge_timer)
 
     def _selected(self, action_name):
         sel = self.tree.selection()
